@@ -77,9 +77,10 @@ final class SqlPurchaseService implements PurchaseServiceInterface
             $sequence = (int) DB::table('purchasing_documents')->lockForUpdate()->max('id') + 1;
             $number = sprintf('COM-%s-%06d', str_replace('-', '', (string) $data['document_date']), $sequence);
             $now = now();
+            $supplierDocument = trim((string) ($data['supplier_document'] ?? '')) ?: null;
             $purchaseId = DB::table('purchasing_documents')->insertGetId([
                 'operation_key' => $key, 'number' => $number,
-                'supplier_document' => trim((string) ($data['supplier_document'] ?? '')) ?: null,
+                'supplier_document' => $supplierDocument,
                 'document_date' => $data['document_date'], 'due_date' => ($data['due_date'] ?? null) ?: null,
                 'supplier_id' => $data['supplier_id'], 'location_id' => $data['location_id'],
                 'status' => 'posted', 'payment_type' => $data['payment_type'],
@@ -95,9 +96,9 @@ final class SqlPurchaseService implements PurchaseServiceInterface
                     'operation_key' => (string) Str::uuid(), 'product_id' => $line['product_id'],
                     'location_id' => $data['location_id'], 'unit_id' => $line['unit_id'],
                     'supplier_id' => $data['supplier_id'], 'reason' => 'purchase',
-                    'document_date' => $data['document_date'], 'reference' => $data['supplier_document'] ?: $number,
-                    'notes' => 'Entrada automática por compra '.$number, 'quantity' => $line['quantity'],
-                    'unit_cost' => $line['unit_cost'],
+                    'document_date' => $data['document_date'], 'reference' => $supplierDocument ?? $number,
+                    'notes' => 'Entrada automática por compra '.$number, 'quantity' => (string) $line['quantity'],
+                    'unit_cost' => (string) $line['unit_cost'],
                 ], $userId);
 
                 DB::table('purchasing_lines')->insert([
@@ -112,7 +113,7 @@ final class SqlPurchaseService implements PurchaseServiceInterface
 
             $entryId = $this->accounting->postPurchase($purchaseId, [
                 'date' => $data['document_date'], 'number' => $number,
-                'reference' => $data['supplier_document'] ?: $number,
+                'reference' => $supplierDocument ?? $number,
                 'net' => (string) $subtotal->minus($discountTotal), 'tax' => (string) $taxTotal,
                 'total' => (string) $grandTotal, 'paid' => (string) $paid,
                 'treasury_accounting_id' => $treasury?->accounting_account_id,
@@ -123,7 +124,7 @@ final class SqlPurchaseService implements PurchaseServiceInterface
                 DB::table('purchasing_payments')->insert([
                     'purchase_id' => $purchaseId, 'payment_date' => $data['document_date'], 'amount' => (string) $paid,
                     'treasury_account_id' => $treasury->id, 'method' => $data['payment_method'] ?? 'cash',
-                    'reference' => $data['supplier_document'] ?: null, 'notes' => 'Pago registrado con la compra',
+                    'reference' => $supplierDocument, 'notes' => 'Pago registrado con la compra',
                     'paid_by' => $userId, 'journal_entry_id' => $entryId, 'created_at' => $now, 'updated_at' => $now,
                 ]);
             }

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Link, usePage } from "@inertiajs/vue3";
-import brandLogo from "../../assets/vidrieria-maradiaga-logo.png";
 
 interface NavItem {
     label: string;
@@ -64,13 +63,13 @@ const rawModules: NavModule[] = [
                 permission: "inventory.transfers.create",
             },
             {
-                label: "Auditoría de movimientos",
+                label: "Movimientos",
                 icon: "pi-history",
                 href: "/inventory/entries",
                 permission: "inventory.entries.view",
             },
             {
-                label: "Kardex valorizado",
+                label: "Kardex por producto",
                 icon: "pi-list",
                 href: "/inventory/kardex",
                 permission: "inventory.kardex.view",
@@ -94,10 +93,10 @@ const rawModules: NavModule[] = [
                 permission: "inventory.remnants.view",
             },
             {
-                label: "Herramientas asignadas",
-                icon: "pi-wrench",
-                href: "/inventory/tools",
-                permission: "inventory.tools.view",
+                label: "Kits",
+                icon: "pi-objects-column",
+                href: "/inventory/kits",
+                permission: "inventory.kits.view",
             },
             {
                 label: "Calculadora de cortes",
@@ -196,6 +195,12 @@ const rawModules: NavModule[] = [
                 permission: "accounting.expenses.view",
             },
             {
+                label: "Cierre contable mensual",
+                icon: "pi-calendar",
+                href: "/accounting/monthly-close",
+                permission: "accounting.reports.view",
+            },
+            {
                 label: "Préstamos y vehículos",
                 icon: "pi-car",
                 href: "/accounting/loans",
@@ -254,11 +259,11 @@ const itemIsActive = (item: NavItem, module: NavModule): boolean => {
 <template>
     <aside :class="['sidebar', { open }]">
         <div class="brand">
-            <img
-                class="brand-logo"
-                :src="brandLogo"
-                alt="Vidriería Maradiaga"
-            />
+            <div class="logo">VM</div>
+            <div class="brand-copy">
+                <strong>Vidriería Maradiaga</strong
+                ><small>Sistema empresarial</small>
+            </div>
             <button
                 class="close"
                 type="button"
@@ -341,21 +346,29 @@ const itemIsActive = (item: NavItem, module: NavModule): boolean => {
     box-shadow: 10px 0 30px #0f172a1a;
 }
 .brand {
-    min-height: 7rem;
+    min-height: 4.5rem;
     display: flex;
     align-items: center;
-    justify-content: center;
-    padding: 0.75rem 1rem;
+    gap: 0.75rem;
+    padding: 0.8rem 1rem;
     border-bottom: 1px solid #ffffff16;
 }
-.brand-logo {
-    display: block;
-    width: 10rem;
-    max-width: calc(100% - 2rem);
-    height: auto;
-    border-radius: 0.6rem;
-    box-shadow: 0 8px 22px #00000030;
+.logo {
+    flex: 0 0 auto;
+    width: 2.35rem;
+    height: 2.35rem;
+    border-radius: 0.7rem;
+    background: linear-gradient(135deg, #3b82f6, #06b6d4);
+    display: grid;
+    place-items: center;
+    color: white;
+    font-weight: 900;
 }
+.brand-copy {
+    min-width: 0;
+}
+.brand strong,
+.brand small,
 .user strong,
 .user small {
     display: block;
@@ -363,15 +376,14 @@ const itemIsActive = (item: NavItem, module: NavModule): boolean => {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+.brand small,
 .user small {
     font-size: 0.72rem;
     color: #8fa2ba;
 }
 .close {
     display: none;
-    position: absolute;
-    top: 0.55rem;
-    right: 0.55rem;
+    margin-left: auto;
     background: none;
     border: 0;
     color: white;
@@ -480,9 +492,6 @@ nav a {
     }
     .close {
         display: block;
-    }
-    .brand-logo {
-        width: 9rem;
     }
     .backdrop {
         display: block;

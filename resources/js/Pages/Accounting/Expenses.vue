@@ -1,3 +1,252 @@
-<script setup lang="ts">import{computed,ref}from'vue';import{Head,useForm,usePage}from'@inertiajs/vue3';import InventoryNav from'../../Components/Common/InventoryNav.vue';interface Expense{id:number;number:string;expense_date:string;due_date:string|null;payee:string;category:string;account:string;document_number:string|null;payment_type:string;total:string;paid_amount:string;status:string}interface Account{id:number;code:string;name:string}interface Treasury{id:number;name:string;type:string}const props=defineProps<{expenses:Expense[];expenseAccounts:Account[];treasuryAccounts:Treasury[]}>();const page=usePage<{flash?:{success?:string}}>();const form=useForm({operation_key:crypto.randomUUID(),expense_date:new Date().toISOString().slice(0,10),due_date:'',payee:'',category:'electricity',expense_account_id:'',document_number:'',payment_type:'cash',treasury_account_id:'',subtotal:0,tax:0,paid_amount:0,notes:''});const total=computed(()=>Number(form.subtotal)+Number(form.tax));const sync=()=>{form.paid_amount=form.payment_type==='cash'?Number(total.value.toFixed(2)):0};const save=()=>{sync();form.post('/accounting/expenses',{onSuccess:()=>{form.reset();form.operation_key=crypto.randomUUID()}})};const selected=ref<Expense|null>(null);const pay=useForm({payment_date:new Date().toISOString().slice(0,10),amount:0,treasury_account_id:'',method:'bank_transfer',reference:''});const balance=(e:Expense)=>Number(e.total)-Number(e.paid_amount);const openPay=(e:Expense)=>{selected.value=e;pay.amount=balance(e)};const submitPay=()=>selected.value&&pay.post(`/accounting/expenses/${selected.value.id}/payments`,{onSuccess:()=>{selected.value=null;pay.reset()}});const money=(v:string|number)=>new Intl.NumberFormat('es-HN',{style:'currency',currency:'HNL'}).format(Number(v));</script>
-<template><Head title="Gastos y servicios"/><main class="page"><InventoryNav/><p class="eyebrow">CONTABILIDAD</p><h1>Gastos, servicios y alquileres</h1><p>Registra energía, agua, internet, alquiler, combustible, mantenimiento y otros pagos operativos.</p><p v-if="page.props.flash?.success" class="success">{{page.props.flash.success}}</p><form class="card grid" @submit.prevent="save"><h2 class="wide">Nuevo gasto</h2><label>Fecha *<input v-model="form.expense_date" type="date" required></label><label>Vencimiento<input v-model="form.due_date" type="date"></label><label>Pagado a *<input v-model="form.payee" required></label><label>Categoría<select v-model="form.category"><option value="electricity">Energía eléctrica</option><option value="water">Agua</option><option value="internet">Internet</option><option value="telephone">Telefonía</option><option value="rent">Alquiler</option><option value="fuel">Combustible</option><option value="maintenance">Mantenimiento</option><option value="professional">Servicios profesionales</option><option value="tax">Impuestos/tasas</option><option value="other">Otro</option></select></label><label>Cuenta de gasto *<select v-model="form.expense_account_id" required><option value="">Selecciona</option><option v-for="a in expenseAccounts" :key="a.id" :value="a.id">{{a.code}} — {{a.name}}</option></select></label><label>Factura/recibo<input v-model="form.document_number"></label><label>Condición<select v-model="form.payment_type" @change="sync"><option value="cash">Pagado</option><option value="credit">Pendiente</option></select></label><label v-if="form.payment_type==='cash'">Caja o banco *<select v-model="form.treasury_account_id" required><option value="">Selecciona</option><option v-for="a in treasuryAccounts" :key="a.id" :value="a.id">{{a.name}}</option></select></label><label>Subtotal *<input v-model.number="form.subtotal" type="number" min=".01" step=".01" required></label><label>ISV acreditable<input v-model.number="form.tax" type="number" min="0" step=".01"></label><label class="wide">Notas<textarea v-model="form.notes"/></label><div class="wide footer"><strong>Total: {{money(total)}}</strong><span class="error">{{Object.values(form.errors)[0]}}</span><button :disabled="form.processing">Registrar gasto</button></div></form><section class="card table"><table><thead><tr><th>Gasto</th><th>Fecha</th><th>Beneficiario</th><th>Categoría</th><th>Documento</th><th class="right">Total</th><th class="right">Saldo</th><th></th></tr></thead><tbody><tr v-for="e in expenses" :key="e.id"><td>{{e.number}}</td><td>{{e.expense_date}}</td><td>{{e.payee}}</td><td>{{e.account}}</td><td>{{e.document_number||'—'}}</td><td class="right">{{money(e.total)}}</td><td class="right">{{money(balance(e))}}</td><td><button v-if="balance(e)>0" class="link" @click="openPay(e)">Pagar</button></td></tr><tr v-if="!expenses.length"><td colspan="8">No hay gastos registrados.</td></tr></tbody></table></section><div v-if="selected" class="overlay" @click.self="selected=null"><form class="modal" @submit.prevent="submitPay"><h2>Pagar {{selected.number}}</h2><label>Fecha<input v-model="pay.payment_date" type="date" required></label><label>Monto<input v-model.number="pay.amount" type="number" min=".01" :max="balance(selected)" step=".01" required></label><label>Cuenta<select v-model="pay.treasury_account_id" required><option value="">Selecciona</option><option v-for="a in treasuryAccounts" :key="a.id" :value="a.id">{{a.name}}</option></select></label><label>Referencia<input v-model="pay.reference"></label><p class="error">{{Object.values(pay.errors)[0]}}</p><div class="footer"><button type="button" class="secondary" @click="selected=null">Cancelar</button><button>Confirmar pago</button></div></form></div></main></template>
-<style scoped>.page{max-width:1500px;margin:auto;padding:2rem}.eyebrow{color:var(--p-primary-color);font-weight:800;font-size:.75rem;letter-spacing:.15em}.card{padding:1.5rem;border:1px solid var(--p-content-border-color);border-radius:1rem;background:var(--p-content-background);margin-top:1rem}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}.wide{grid-column:1/-1}label{display:grid;gap:.35rem;font-weight:600}input,select,textarea{padding:.7rem;border:1px solid var(--p-content-border-color);border-radius:.5rem;background:transparent;color:inherit}textarea{min-height:5rem}.footer{display:flex;justify-content:flex-end;align-items:center;gap:1rem}button{padding:.7rem 1rem;border:0;border-radius:.55rem;background:var(--p-primary-color);color:var(--p-primary-contrast-color);font-weight:700}.secondary,.link{background:transparent;color:var(--p-primary-color);border:1px solid var(--p-content-border-color)}.table{overflow:auto}table{width:100%;border-collapse:collapse}td,th{padding:.8rem;border-bottom:1px solid var(--p-content-border-color);text-align:left;white-space:nowrap}.right{text-align:right}.success{padding:.75rem;background:#dcfce7;color:#166534;border-radius:.5rem}.error{color:#dc2626}.overlay{position:fixed;inset:0;background:#0008;display:grid;place-items:center;padding:1rem;z-index:50}.modal{width:min(32rem,100%);padding:1.5rem;border-radius:1rem;background:var(--p-content-background);display:grid;gap:1rem}.modal label{display:grid}.modal .footer{margin-top:.5rem}@media(max-width:900px){.grid{grid-template-columns:1fr}.wide{grid-column:auto}.page{padding:1rem}}</style>
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
+
+interface Expense {
+    id: number;
+    number: string;
+    expense_date: string;
+    payee: string;
+    category: string;
+    branch: string | null;
+    document_number: string | null;
+    subtotal: string;
+    tax: string;
+    exempt_amount: string | null;
+    total: string;
+    paid_amount: string;
+    status: string;
+    initial_payment_method: string | null;
+    vehicle: string | null;
+    plate: string | null;
+    project: string | null;
+    notes: string | null;
+}
+
+interface Account { id: number; code: string; name: string }
+interface Treasury { id: number; name: string }
+
+const props = defineProps<{
+    expenses: Expense[];
+    expenseAccounts: Account[];
+    treasuryAccounts: Treasury[];
+    filters: { month: string; branch?: string; category?: string };
+    categories: Record<string, string>;
+    branches: Record<string, string>;
+    methods: Record<string, string>;
+    canManage: boolean;
+}>();
+
+const page = usePage<{ flash?: { success?: string } }>();
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Tegucigalpa' }).format(new Date());
+const formatter = new Intl.NumberFormat('es-HN', { style: 'currency', currency: 'HNL' });
+const money = (value: string | number) => formatter.format(Number(value));
+const filters = ref({ month: props.filters.month, category: props.filters.category ?? '', branch: props.filters.branch ?? '' });
+const filter = () => router.get('/accounting/expenses', filters.value, { preserveScroll: true });
+const selected = ref<Expense | null>(null);
+const showForm = ref(false);
+const form = useForm({
+    operation_key: crypto.randomUUID(),
+    expense_date: today(),
+    due_date: '',
+    payee: '',
+    category: '',
+    branch: '',
+    report_group: 'operating',
+    expense_account_id: '',
+    document_number: '',
+    payment_type: 'cash',
+    treasury_account_id: '',
+    initial_payment_method: 'cash',
+    subtotal: 0,
+    tax: 0,
+    exempt_amount: 0,
+    paid_amount: 0,
+    vehicle: '',
+    plate: '',
+    project: '',
+    notes: '',
+});
+const taxApplies = ref(false);
+const total = computed(() => Math.round((Number(form.subtotal) + Number(form.tax) + Number(form.exempt_amount)) * 100) / 100);
+const balance = (expense: Expense) => Math.round((Number(expense.total) - Number(expense.paid_amount)) * 100) / 100;
+const exempt = (expense: Expense) => Number(expense.exempt_amount ?? (Number(expense.tax) ? 0 : expense.subtotal));
+const save = () => {
+    form.paid_amount = form.payment_type === 'cash' ? total.value : 0;
+    form.post('/accounting/expenses', {
+        preserveScroll: true,
+        onSuccess: () => {
+            form.reset();
+            form.operation_key = crypto.randomUUID();
+            taxApplies.value = false;
+            showForm.value = false;
+        },
+    });
+};
+const pay = useForm({ payment_date: today(), amount: 0, treasury_account_id: '', method: 'bank_transfer', reference: '' });
+function openPay(expense: Expense) {
+    pay.reset();
+    pay.clearErrors();
+    selected.value = expense;
+    pay.amount = balance(expense);
+}
+function submitPay() {
+    if (!selected.value) return;
+    pay.post(`/accounting/expenses/${selected.value.id}/payments`, { preserveScroll: true, onSuccess: () => { selected.value = null; } });
+}
+</script>
+
+<template>
+    <Head title="Gastos y servicios" />
+    <main class="page">
+        <header class="toolbar">
+            <h1>Gastos y servicios</h1>
+            <button v-if="canManage" type="button" @click="showForm = !showForm">{{ showForm ? 'Ocultar formulario' : 'Nuevo gasto' }}</button>
+        </header>
+        <p v-if="page.props.flash?.success" class="success">{{ page.props.flash.success }}</p>
+
+        <form v-if="canManage && showForm" class="card grid" @submit.prevent="save">
+            <h2 class="wide">Registrar gasto</h2>
+            <label>Fecha *<input v-model="form.expense_date" type="date" required /></label>
+            <label>Proveedor o beneficiario *<input v-model="form.payee" maxlength="150" required /></label>
+            <label>Factura SAR o recibo<input v-model="form.document_number" maxlength="100" /></label>
+            <label>Categoría *
+                <select v-model="form.category" required>
+                    <option value="">Selecciona</option>
+                    <option v-for="(name, key) in categories" :key="key" :value="key">{{ name }}</option>
+                </select>
+            </label>
+            <label>Sucursal *
+                <select v-model="form.branch" required>
+                    <option value="">Selecciona</option>
+                    <option v-for="(name, key) in branches" :key="key" :value="key">{{ name }}</option>
+                </select>
+            </label>
+            <label>Clasificación en el cierre
+                <select v-model="form.report_group">
+                    <option value="operating">Gasto operativo</option>
+                    <option value="financial">Gasto financiero</option>
+                    <option value="investment">Inversión</option>
+                </select>
+            </label>
+            <label>Cuenta contable *
+                <select v-model="form.expense_account_id" required>
+                    <option value="">Selecciona</option>
+                    <option v-for="account in expenseAccounts" :key="account.id" :value="account.id">{{ account.code }} · {{ account.name }}</option>
+                </select>
+            </label>
+            <label>Condición
+                <select v-model="form.payment_type"><option value="cash">Pagado</option><option value="credit">Pendiente</option></select>
+            </label>
+            <label v-if="form.payment_type === 'credit'">Vencimiento<input v-model="form.due_date" type="date" :min="form.expense_date" /></label>
+            <template v-else>
+                <label>Caja o banco *
+                    <select v-model="form.treasury_account_id" required>
+                        <option value="">Selecciona</option>
+                        <option v-for="account in treasuryAccounts" :key="account.id" :value="account.id">{{ account.name }}</option>
+                    </select>
+                </label>
+                <label>Medio de pago
+                    <select v-model="form.initial_payment_method">
+                        <option v-for="(name, key) in methods" :key="key" :value="key">{{ name }}</option>
+                    </select>
+                </label>
+            </template>
+            <label class="check wide"><input v-model="taxApplies" type="checkbox" @change="!taxApplies && (form.subtotal = form.tax = 0)" /> El gasto incluye impuesto</label>
+            <label v-if="taxApplies">Valor antes de impuesto<input v-model.number="form.subtotal" type="number" min="0.01" step="0.01" required /></label>
+            <label v-if="taxApplies">Impuesto (ISV)<input v-model.number="form.tax" type="number" min="0.01" step="0.01" required /></label>
+            <label>{{ taxApplies ? 'Compra exenta' : 'Monto sin impuesto *' }}
+                <input v-model.number="form.exempt_amount" type="number" :min="taxApplies ? 0 : 0.01" step="0.01" required />
+            </label>
+            <template v-if="['fuel', 'vehicle_maintenance', 'vehicle_registration'].includes(form.category)">
+                <label>Vehículo<input v-model="form.vehicle" maxlength="120" /></label>
+                <label>Placa<input v-model="form.plate" maxlength="30" /></label>
+            </template>
+            <label v-if="form.category === 'contractors'">Proyecto o trabajo<input v-model="form.project" maxlength="150" /></label>
+            <label class="wide">Observaciones<textarea v-model="form.notes" maxlength="1000" /></label>
+            <div class="wide toolbar">
+                <strong>Total {{ money(total) }}</strong>
+                <span class="error" role="alert">{{ Object.values(form.errors)[0] }}</span>
+                <button :disabled="form.processing">Guardar gasto</button>
+            </div>
+        </form>
+
+        <form class="card toolbar" @submit.prevent="filter">
+            <label>Mes<input v-model="filters.month" type="month" required /></label>
+            <label>Sucursal
+                <select v-model="filters.branch">
+                    <option value="">Todas</option><option value="unassigned">Sin asignar</option>
+                    <option v-for="(name, key) in branches" :key="key" :value="key">{{ name }}</option>
+                </select>
+            </label>
+            <label>Categoría
+                <select v-model="filters.category">
+                    <option value="">Todas</option>
+                    <option v-for="(name, key) in categories" :key="key" :value="key">{{ name }}</option>
+                </select>
+            </label>
+            <button>Filtrar</button>
+            <Link :href="'/accounting/monthly-close?year=' + filters.month.slice(0, 4) + '&month=' + Number(filters.month.slice(5))">Ver resumen mensual</Link>
+        </form>
+
+        <section class="card table" aria-label="Gastos del mes">
+            <table>
+                <thead><tr><th>Fecha</th><th>Factura o recibo</th><th>Proveedor</th><th>Categoría</th><th>Sucursal</th><th>Antes de impuesto</th><th>Impuesto</th><th>Exento</th><th>Total</th><th>Medio inicial</th><th>Observación</th><th>Saldo</th><th>Acción</th></tr></thead>
+                <tbody>
+                    <tr v-for="expense in expenses" :key="expense.id">
+                        <td>{{ expense.expense_date }}</td><td>{{ expense.document_number || expense.number }}</td><td>{{ expense.payee }}</td>
+                        <td>{{ categories[expense.category] ?? expense.category }}</td><td>{{ expense.branch ? branches[expense.branch] : 'Sin asignar' }}</td>
+                        <td>{{ money(Number(expense.subtotal) - exempt(expense)) }}</td><td>{{ money(expense.tax) }}</td>
+                        <td>{{ money(exempt(expense)) }}</td><td>{{ money(expense.total) }}</td>
+                        <td>{{ expense.initial_payment_method ? methods[expense.initial_payment_method] : '—' }}</td>
+                        <td>{{ [expense.project, expense.vehicle, expense.plate, expense.notes].filter(Boolean).join(' · ') || '—' }}</td>
+                        <td>{{ money(balance(expense)) }}</td>
+                        <td><button v-if="canManage && expense.status === 'posted' && balance(expense) > 0" type="button" @click="openPay(expense)">Pagar</button></td>
+                    </tr>
+                    <tr v-if="!expenses.length"><td colspan="13">No hay gastos para este filtro.</td></tr>
+                </tbody>
+            </table>
+        </section>
+
+        <div v-if="selected" class="overlay" @click.self="selected = null">
+            <form class="card modal" role="dialog" aria-modal="true" aria-label="Registrar pago" @submit.prevent="submitPay">
+                <h2>Pagar {{ selected.number }}</h2>
+                <label>Fecha<input v-model="pay.payment_date" type="date" :min="selected.expense_date" required /></label>
+                <label>Monto<input v-model.number="pay.amount" type="number" min="0.01" :max="balance(selected)" step="0.01" required /></label>
+                <label>Cuenta
+                    <select v-model="pay.treasury_account_id" required><option value="">Selecciona</option><option v-for="account in treasuryAccounts" :key="account.id" :value="account.id">{{ account.name }}</option></select>
+                </label>
+                <label>Medio
+                    <select v-model="pay.method"><option v-for="(name, key) in methods" :key="key" :value="key">{{ name }}</option></select>
+                </label>
+                <label>Referencia<input v-model="pay.reference" maxlength="100" /></label>
+                <p class="error" role="alert">{{ Object.values(pay.errors)[0] }}</p>
+                <div class="toolbar"><button type="button" class="secondary" @click="selected = null">Cancelar</button><button :disabled="pay.processing">Confirmar pago</button></div>
+            </form>
+        </div>
+    </main>
+</template>
+
+<style scoped>
+.page { max-width: 1500px; margin: auto; padding: 2rem; }
+.card { padding: 1.25rem; border: 1px solid var(--p-content-border-color); border-radius: .8rem; background: var(--p-content-background); margin-top: 1rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; }
+.wide { grid-column: 1 / -1; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: .9rem; }
+header { justify-content: space-between; }
+label { display: grid; gap: .3rem; font-weight: 600; }
+.check { display: flex; align-items: center; }
+input, select, textarea { padding: .6rem; border: 1px solid var(--p-content-border-color); border-radius: .45rem; background: var(--p-content-background); color: inherit; }
+button { padding: .6rem .9rem; border-radius: .45rem; background: var(--p-primary-color); color: var(--p-primary-contrast-color); font-weight: 650; }
+button:disabled { opacity: .55; }
+.secondary { color: var(--p-primary-color); background: transparent; }
+.table { overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+td, th { padding: .7rem; border-bottom: 1px solid var(--p-content-border-color); text-align: left; white-space: nowrap; }
+.success { color: #166534; background: #dcfce7; padding: .7rem; border-radius: .45rem; }
+.error { color: var(--p-red-500, #b91c1c); }
+.overlay { position: fixed; inset: 0; background: #0008; display: grid; place-items: center; padding: 1rem; z-index: 50; }
+.modal { width: min(34rem, 100%); display: grid; gap: .75rem; max-height: 90vh; overflow: auto; }
+a { color: var(--p-primary-color); }
+@media (max-width: 720px) { .page { padding: 1rem; } }
+</style>

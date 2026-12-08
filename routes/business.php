@@ -2,6 +2,7 @@
 
 use App\Modules\Access\UI\Http\Controllers\AccessManagementController;
 use App\Modules\Accounting\UI\Http\Controllers\AccountingController;
+use App\Modules\Accounting\UI\Http\Controllers\MonthlyAccountingController;
 use App\Modules\Accounting\UI\Http\Controllers\OperationalAccountingController;
 use App\Modules\Partners\UI\Http\Controllers\SupplierController;
 use App\Modules\Sales\UI\Http\Controllers\CustomerController;
@@ -22,7 +23,6 @@ Route::middleware(['auth', 'active'])->group(function (): void {
 
     Route::get('/suppliers', [SupplierController::class, 'index'])->name('suppliers.index');
     Route::post('/suppliers', [SupplierController::class, 'store'])->name('suppliers.store');
-    Route::put('/suppliers/{supplierId}', [SupplierController::class, 'update'])->whereNumber('supplierId')->name('suppliers.update');
     Route::patch('/suppliers/{supplierId}/active', [SupplierController::class, 'active'])->whereNumber('supplierId')->name('suppliers.active');
 
     Route::prefix('purchases')->name('purchases.')->group(function (): void {
@@ -48,6 +48,7 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::post('/periods', [AccountingController::class, 'period'])->name('periods.store');
         Route::patch('/periods/{periodId}/close', [AccountingController::class, 'closePeriod'])->whereNumber('periodId')->name('periods.close');
         Route::post('/journal', [AccountingController::class, 'journal'])->name('journal.store');
+        Route::get('/monthly-close', [MonthlyAccountingController::class, 'index'])->name('monthly-close.index');
         Route::get('/treasury', [OperationalAccountingController::class, 'treasury'])->name('treasury.index');
         Route::post('/treasury', [OperationalAccountingController::class, 'storeTreasury'])->name('treasury.store');
         Route::get('/expenses', [OperationalAccountingController::class, 'expenses'])->name('expenses.index');

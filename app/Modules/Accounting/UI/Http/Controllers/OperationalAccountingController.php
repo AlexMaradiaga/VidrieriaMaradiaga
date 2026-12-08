@@ -6,8 +6,10 @@ namespace App\Modules\Accounting\UI\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Modules\Accounting\Application\Ports\AccountingPostingInterface;
+use App\Modules\Accounting\Domain\OperationalExpense;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
+use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -49,13 +51,33 @@ final class OperationalAccountingController extends Controller
         return back()->with('success', 'Caja o cuenta bancaria creada.');
     }
 
-    public function expenses(): Response
+    public function expenses(Request $request): Response
     {
         Gate::authorize('accounting.expenses.view');
+        $filters = $request->validate([
+            'month' => ['nullable', 'date_format:Y-m'],
+            'category' => ['nullable', Rule::in(array_keys(OperationalExpense::CATEGORIES))],
+            'branch' => ['nullable', Rule::in([...array_keys(OperationalExpense::BRANCHES), 'unassigned'])],
+        ]);
+        $month = $filters['month'] ?? now('America/Tegucigalpa')->format('Y-m');
+        $date = CarbonImmutable::createFromFormat('!Y-m', $month);
+        $expenses = DB::table('accounting_expenses as e')->join('accounting_accounts as a', 'a.id', '=', 'e.expense_account_id')
+            ->whereBetween('e.expense_date', [$date->toDateString(), $date->endOfMonth()->toDateString()])
+            ->when($filters['category'] ?? null, fn ($query, $category) => $query->where('e.category', $category))
+            ->when($filters['branch'] ?? null, fn ($query, $branch) => $branch === 'unassigned'
+                ? $query->whereNull('e.branch') : $query->where('e.branch', $branch));
+
         return Inertia::render('Accounting/Expenses', [
-            'expenses' => DB::table('accounting_expenses as e')->join('accounting_accounts as a', 'a.id', '=', 'e.expense_account_id')
-                ->orderByDesc('e.expense_date')->orderByDesc('e.id')->get(['e.id', 'e.number', 'e.expense_date', 'e.due_date', 'e.payee', 'e.category',
-                    'a.name as account', 'e.document_number', 'e.payment_type', 'e.total', 'e.paid_amount', 'e.status']),
+            'expenses' => $expenses->orderByDesc('e.expense_date')->orderByDesc('e.id')->get([
+                'e.id', 'e.number', 'e.expense_date', 'e.due_date', 'e.payee', 'e.category', 'a.name as account',
+                'e.document_number', 'e.payment_type', 'e.subtotal', 'e.tax', 'e.exempt_amount', 'e.total', 'e.paid_amount', 'e.status',
+                'e.branch', 'e.vehicle', 'e.plate', 'e.project', 'e.initial_payment_method', 'e.notes',
+            ]),
+            'filters' => [...$filters, 'month' => $month],
+            'categories' => OperationalExpense::CATEGORIES,
+            'branches' => OperationalExpense::BRANCHES,
+            'methods' => OperationalExpense::METHODS,
+            'canManage' => Gate::allows('accounting.expenses.manage'),
             'expenseAccounts' => DB::table('accounting_accounts')->where('type', 'expense')->where('active', true)->where('accepts_entries', true)->orderBy('code')->get(['id', 'code', 'name']),
             'treasuryAccounts' => DB::table('accounting_treasury_accounts')->where('active', true)->orderBy('name')->get(['id', 'name', 'type']),
         ]);
@@ -65,13 +87,20 @@ final class OperationalAccountingController extends Controller
     {
         Gate::authorize('accounting.expenses.manage');
         $data = $request->validate([
-            'operation_key' => ['required', 'uuid'], 'expense_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'operation_key' => ['required', 'uuid'], 'expense_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now('America/Tegucigalpa')->toDateString()],
             'due_date' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:expense_date'], 'payee' => ['required', 'string', 'max:150'],
-            'category' => ['required', Rule::in(['electricity', 'water', 'internet', 'telephone', 'rent', 'fuel', 'maintenance', 'professional', 'tax', 'other'])],
-            'expense_account_id' => ['required', 'integer', 'exists:accounting_accounts,id'], 'document_number' => ['nullable', 'string', 'max:100'],
+            'category' => ['required', Rule::in(array_keys(OperationalExpense::CATEGORIES))],
+            'expense_account_id' => ['required', 'integer', $this->postableAccount('expense')], 'document_number' => ['nullable', 'string', 'max:100'],
             'payment_type' => ['required', Rule::in(['cash', 'credit'])], 'treasury_account_id' => ['nullable', 'integer', 'exists:accounting_treasury_accounts,id'],
-            'subtotal' => ['required', 'numeric', 'gt:0'], 'tax' => ['required', 'numeric', 'min:0'],
-            'paid_amount' => ['required', 'numeric', 'min:0'], 'notes' => ['nullable', 'string', 'max:1000'],
+            'subtotal' => ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'tax' => ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'exempt_amount' => ['nullable', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'paid_amount' => ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'branch' => ['nullable', Rule::in(array_keys(OperationalExpense::BRANCHES))],
+            'report_group' => ['sometimes', Rule::in(['operating', 'investment', 'financial'])],
+            'initial_payment_method' => ['nullable', Rule::in(array_keys(OperationalExpense::METHODS))],
+            'vehicle' => ['nullable', 'string', 'max:120'], 'plate' => ['nullable', 'string', 'max:30'],
+            'project' => ['nullable', 'string', 'max:150'], 'notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
         try {
@@ -79,13 +108,21 @@ final class OperationalAccountingController extends Controller
                 if (DB::table('accounting_expenses')->where('operation_key', strtolower($data['operation_key']))->exists()) return;
                 $subtotal = BigDecimal::of((string) $data['subtotal'])->toScale(2, RoundingMode::HALF_UP);
                 $tax = BigDecimal::of((string) $data['tax'])->toScale(2, RoundingMode::HALF_UP);
-                $total = $subtotal->plus($tax);
+                if (! isset($data['exempt_amount']) && $tax->isZero()) {
+                    $data['exempt_amount'] = (string) $subtotal;
+                    $subtotal = BigDecimal::zero()->toScale(2);
+                }
+                $exempt = BigDecimal::of((string) ($data['exempt_amount'] ?? '0'))->toScale(2);
+                $total = $subtotal->plus($exempt)->plus($tax);
+                if ($total->isZero() || ($subtotal->isZero() && ! $tax->isZero())) {
+                    throw new DomainException('Registra un gasto mayor a cero. Si tiene impuesto, indica su valor gravado antes de impuesto.');
+                }
                 $paid = BigDecimal::of((string) $data['paid_amount'])->toScale(2, RoundingMode::HALF_UP);
                 if ($paid->isGreaterThan($total) || ($data['payment_type'] === 'cash' && ! $paid->isEqualTo($total))) {
                     throw new DomainException('El pago debe corresponder con el tipo y total del gasto.');
                 }
                 $treasury = $paid->isGreaterThan('0')
-                    ? DB::table('accounting_treasury_accounts')->where('id', (int) $data['treasury_account_id'])->where('active', true)->first()
+                    ? DB::table('accounting_treasury_accounts')->where('id', (int) ($data['treasury_account_id'] ?? 0))->where('active', true)->first()
                     : null;
                 if ($paid->isGreaterThan('0') && $treasury === null) throw new DomainException('Selecciona la cuenta desde la que se pagó.');
                 $sequence = (int) DB::table('accounting_expenses')->lockForUpdate()->max('id') + 1;
@@ -93,13 +130,15 @@ final class OperationalAccountingController extends Controller
                 $now = now(); $userId = (int) $request->user()->getAuthIdentifier();
                 $id = DB::table('accounting_expenses')->insertGetId([
                     ...$data, 'operation_key' => strtolower($data['operation_key']), 'number' => $number,
-                    'treasury_account_id' => $treasury?->id, 'subtotal' => (string) $subtotal, 'tax' => (string) $tax,
+                    'treasury_account_id' => $treasury?->id, 'subtotal' => (string) $subtotal->plus($exempt),
+                    'exempt_amount' => (string) $exempt, 'tax' => (string) $tax,
+                    'initial_payment_method' => $treasury === null ? null : ($data['initial_payment_method'] ?? null),
                     'total' => (string) $total, 'paid_amount' => (string) $paid, 'status' => 'posted',
                     'journal_entry_id' => null, 'created_by' => $userId, 'posted_at' => $now, 'created_at' => $now, 'updated_at' => $now,
                 ]);
                 $entryId = $posting->postExpense($id, [
-                    'date' => $data['expense_date'], 'description' => 'Gasto '.$number.' - '.$data['payee'], 'reference' => $data['document_number'] ?: $number,
-                    'expense_account_id' => $data['expense_account_id'], 'subtotal' => (string) $subtotal, 'tax' => (string) $tax,
+                    'date' => $data['expense_date'], 'description' => 'Gasto '.$number.' - '.$data['payee'], 'reference' => ($data['document_number'] ?? null) ?: $number,
+                    'expense_account_id' => $data['expense_account_id'], 'subtotal' => (string) $subtotal->plus($exempt), 'tax' => (string) $tax,
                     'total' => (string) $total, 'paid' => (string) $paid, 'treasury_accounting_id' => $treasury?->accounting_account_id,
                 ], $userId);
                 DB::table('accounting_expenses')->where('id', $id)->update(['journal_entry_id' => $entryId]);
@@ -114,7 +153,7 @@ final class OperationalAccountingController extends Controller
     {
         Gate::authorize('accounting.expenses.manage');
         $data = $request->validate([
-            'payment_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'], 'amount' => ['required', 'numeric', 'gt:0'],
+            'payment_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now('America/Tegucigalpa')->toDateString()], 'amount' => ['required', 'numeric', 'gt:0'],
             'treasury_account_id' => ['required', 'integer', 'exists:accounting_treasury_accounts,id'],
             'method' => ['required', Rule::in(['cash', 'bank_transfer', 'card', 'check', 'other'])], 'reference' => ['nullable', 'string', 'max:100'],
         ]);
@@ -122,14 +161,16 @@ final class OperationalAccountingController extends Controller
             DB::transaction(function () use ($expenseId, $data, $request, $posting): void {
                 $expense = DB::table('accounting_expenses')->where('id', $expenseId)->lockForUpdate()->first();
                 $treasury = DB::table('accounting_treasury_accounts')->where('id', $data['treasury_account_id'])->where('active', true)->first();
-                if ($expense === null || $treasury === null) throw new DomainException('El gasto o la cuenta de pago no está disponible.');
+                if ($expense === null || $expense->status !== 'posted' || $treasury === null) throw new DomainException('El gasto o la cuenta de pago no está disponible.');
                 $amount = BigDecimal::of((string) $data['amount'])->toScale(2, RoundingMode::HALF_UP);
                 $balance = BigDecimal::of((string) $expense->total)->minus((string) $expense->paid_amount);
-                if ($amount->isGreaterThan($balance)) throw new DomainException('El pago supera el saldo del gasto.');
+                if ($data['payment_date'] < $expense->expense_date || $amount->isZero() || $amount->isGreaterThan($balance)) {
+                    throw new DomainException('Revisa la fecha y el monto del pago. Debe ser posterior o igual al gasto y estar dentro de su saldo.');
+                }
                 $now = now(); $userId = (int) $request->user()->getAuthIdentifier();
                 $id = DB::table('accounting_expense_payments')->insertGetId([
                     'expense_id' => $expenseId, 'payment_date' => $data['payment_date'], 'amount' => (string) $amount,
-                    'treasury_account_id' => $treasury->id, 'method' => $data['method'], 'reference' => $data['reference'] ?: null,
+                    'treasury_account_id' => $treasury->id, 'method' => $data['method'], 'reference' => $data['reference'] ?? null,
                     'paid_by' => $userId, 'journal_entry_id' => null, 'created_at' => $now, 'updated_at' => $now,
                 ]);
                 $entryId = $posting->postExpensePayment($id, ['date' => $data['payment_date'], 'amount' => (string) $amount,
@@ -144,8 +185,22 @@ final class OperationalAccountingController extends Controller
     public function loans(): Response
     {
         Gate::authorize('accounting.loans.view');
+        $payments = DB::table('accounting_loan_payments')->orderByDesc('payment_date')->orderByDesc('id')->get([
+            'id', 'loan_id', 'payment_date', 'principal_amount', 'interest_amount', 'late_fee', 'other_charges', 'total', 'reference',
+        ])->groupBy('loan_id');
+
         return Inertia::render('Accounting/Loans', [
-            'loans' => DB::table('accounting_loans')->orderByDesc('start_date')->orderByDesc('id')->get(),
+            'loans' => DB::table('accounting_loans')->orderByDesc('start_date')->orderByDesc('id')->get()->map(function ($loan) use ($payments) {
+                $history = $payments->get($loan->id, collect());
+                $loan->payments = $history->values();
+                $loan->total_paid = (string) $history->reduce(
+                    fn (BigDecimal $total, $payment): BigDecimal => $total->plus((string) $payment->total),
+                    BigDecimal::zero()->toScale(2),
+                );
+
+                return $loan;
+            }),
+            'canManage' => Gate::allows('accounting.loans.manage'),
             'liabilityAccounts' => DB::table('accounting_accounts')->where('type', 'liability')->where('active', true)->where('accepts_entries', true)->orderBy('code')->get(['id', 'code', 'name']),
             'expenseAccounts' => DB::table('accounting_accounts')->where('type', 'expense')->where('active', true)->where('accepts_entries', true)->orderBy('code')->get(['id', 'code', 'name']),
             'treasuryAccounts' => DB::table('accounting_treasury_accounts')->where('active', true)->orderBy('name')->get(['id', 'name']),
@@ -157,9 +212,16 @@ final class OperationalAccountingController extends Controller
         Gate::authorize('accounting.loans.manage');
         $data = $request->validate([
             'creditor' => ['required', 'string', 'max:150'], 'description' => ['required', 'string', 'max:250'], 'reference' => ['nullable', 'string', 'max:100'],
-            'start_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'], 'principal' => ['required', 'numeric', 'gt:0'],
+            'start_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now('America/Tegucigalpa')->toDateString()],
+            'principal' => ['required', 'numeric', 'decimal:0,2', 'min:0.01', 'max:999999999999999.99'],
+            'loan_type' => ['sometimes', Rule::in(['vehicle', 'personal', 'other'])],
+            'vehicle' => ['exclude_unless:loan_type,vehicle', 'required', 'string', 'max:120'],
+            'plate' => ['exclude_unless:loan_type,vehicle', 'nullable', 'string', 'max:30'],
+            'monthly_installment' => ['nullable', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'down_payment' => ['exclude_unless:loan_type,vehicle', 'nullable', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'insurance_gps' => ['exclude_unless:loan_type,vehicle', 'nullable', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
             'annual_interest_rate' => ['required', 'numeric', 'min:0', 'max:100'], 'installments' => ['required', 'integer', 'min:1', 'max:600'],
-            'liability_account_id' => ['required', 'integer', 'exists:accounting_accounts,id'], 'interest_expense_account_id' => ['required', 'integer', 'exists:accounting_accounts,id'],
+            'liability_account_id' => ['required', 'integer', $this->postableAccount('liability')], 'interest_expense_account_id' => ['required', 'integer', $this->postableAccount('expense')],
             'treasury_account_id' => ['required', 'integer', 'exists:accounting_treasury_accounts,id'],
         ]);
         try {
@@ -187,29 +249,42 @@ final class OperationalAccountingController extends Controller
     {
         Gate::authorize('accounting.loans.manage');
         $data = $request->validate([
-            'payment_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'], 'principal_amount' => ['required', 'numeric', 'gt:0'],
-            'interest_amount' => ['required', 'numeric', 'min:0'], 'late_fee' => ['required', 'numeric', 'min:0'],
+            'payment_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now('America/Tegucigalpa')->toDateString()],
+            'principal_amount' => ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'interest_amount' => ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'late_fee' => ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'other_charges' => ['nullable', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999999.99'],
+            'operation_key' => ['nullable', 'uuid'],
             'treasury_account_id' => ['required', 'integer', 'exists:accounting_treasury_accounts,id'], 'reference' => ['nullable', 'string', 'max:100'],
         ]);
         try {
             DB::transaction(function () use ($loanId, $data, $request, $posting): void {
                 $loan = DB::table('accounting_loans')->where('id', $loanId)->lockForUpdate()->first();
                 $treasury = DB::table('accounting_treasury_accounts')->where('id', $data['treasury_account_id'])->where('active', true)->first();
+                $operationKey = isset($data['operation_key']) ? strtolower($data['operation_key']) : null;
+                if ($operationKey !== null && DB::table('accounting_loan_payments')->where('loan_id', $loanId)->where('operation_key', $operationKey)->exists()) {
+                    return;
+                }
                 if ($loan === null || $loan->status !== 'active' || $treasury === null) throw new DomainException('El préstamo o la cuenta de pago no está disponible.');
+                if ($data['payment_date'] < $loan->start_date) throw new DomainException('La cuota no puede tener una fecha anterior al préstamo.');
                 $principal = BigDecimal::of((string) $data['principal_amount'])->toScale(2, RoundingMode::HALF_UP);
                 $interest = BigDecimal::of((string) $data['interest_amount'])->toScale(2, RoundingMode::HALF_UP);
                 $fee = BigDecimal::of((string) $data['late_fee'])->toScale(2, RoundingMode::HALF_UP);
                 $outstanding = BigDecimal::of((string) $loan->outstanding_principal);
                 if ($principal->isGreaterThan($outstanding)) throw new DomainException('El abono a capital supera el saldo del préstamo.');
-                $total = $principal->plus($interest)->plus($fee); $now = now(); $userId = (int) $request->user()->getAuthIdentifier();
+                $other = BigDecimal::of((string) ($data['other_charges'] ?? '0'))->toScale(2);
+                $total = $principal->plus($interest)->plus($fee)->plus($other);
+                if ($total->isZero()) throw new DomainException('El total de la cuota debe ser mayor a cero.');
+                $now = now(); $userId = (int) $request->user()->getAuthIdentifier();
                 $id = DB::table('accounting_loan_payments')->insertGetId([
                     'loan_id' => $loanId, 'payment_date' => $data['payment_date'], 'principal_amount' => (string) $principal,
-                    'interest_amount' => (string) $interest, 'late_fee' => (string) $fee, 'total' => (string) $total,
-                    'treasury_account_id' => $treasury->id, 'reference' => $data['reference'] ?: null,
+                    'interest_amount' => (string) $interest, 'late_fee' => (string) $fee, 'other_charges' => (string) $other,
+                    'operation_key' => $operationKey, 'total' => (string) $total,
+                    'treasury_account_id' => $treasury->id, 'reference' => $data['reference'] ?? null,
                     'paid_by' => $userId, 'journal_entry_id' => null, 'created_at' => $now, 'updated_at' => $now,
                 ]);
                 $entryId = $posting->postLoanPayment($id, ['date' => $data['payment_date'], 'loan_number' => $loan->number,
-                    'principal' => (string) $principal, 'interest' => (string) $interest, 'late_fee' => (string) $fee, 'total' => (string) $total,
+                    'principal' => (string) $principal, 'interest' => (string) $interest, 'late_fee' => (string) $fee->plus($other), 'total' => (string) $total,
                     'liability_account_id' => $loan->liability_account_id, 'interest_account_id' => $loan->interest_expense_account_id,
                     'treasury_accounting_id' => $treasury->accounting_account_id, 'reference' => $data['reference'] ?? null], $userId);
                 $newBalance = $outstanding->minus($principal);
@@ -218,6 +293,12 @@ final class OperationalAccountingController extends Controller
                     'status' => $newBalance->isZero() ? 'paid' : 'active', 'updated_at' => $now]);
             }, 5);
         } catch (DomainException $exception) { throw ValidationException::withMessages(['payment' => $exception->getMessage()]); }
-        return back()->with('success', 'Cuota registrada y separada entre capital, intereses y mora.');
+        return back()->with('success', 'Cuota registrada.');
+    }
+
+    private function postableAccount(string $type): \Illuminate\Validation\Rules\Exists
+    {
+        return Rule::exists('accounting_accounts', 'id')
+            ->where('type', $type)->where('active', true)->where('accepts_entries', true);
     }
 }
