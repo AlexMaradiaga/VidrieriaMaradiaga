@@ -16,6 +16,7 @@ interface Options {
     products: Option[];
     locations: Option[];
     suppliers: (Option & {
+        code?: string;
         trade_name?: string | null;
     })[];
 }
@@ -177,7 +178,17 @@ watch(
 );
 
 const supplierView = computed(() => props.mode === 'kardex' && props.filters?.view === 'supplier');
-const supplierName = computed(() => props.options?.suppliers.find((supplier) => supplier.id === props.filters?.supplier_id)?.name);
+const supplierOptions = computed(() => (props.options?.suppliers ?? []).map((supplier) => {
+    // El campo name proviene de legal_name. Algunos registros tienen «COMERCIAL» como valor genérico.
+    const companyName = [supplier.name, supplier.trade_name]
+        .map((name) => name?.trim())
+        .find((name) => name && name.toUpperCase() !== 'COMERCIAL');
+
+    return { ...supplier, companyName: companyName ?? supplier.code ?? `#${supplier.id}` };
+}));
+const supplierName = computed(() =>
+    supplierOptions.value.find((supplier) => supplier.id === props.filters?.supplier_id)?.companyName,
+);
 const inventorySearch = ref('');
 const normalizeSearch = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const visibleSupplierProducts = computed(() => {
@@ -400,19 +411,15 @@ function changePage(targetPage: number): void {
                     <Select
                         v-model="form.supplier_id"
                         input-id="kardex-supplier"
-                        :options="options.suppliers"
-                        option-label="name"
+                        :options="supplierOptions"
+                        option-label="companyName"
                         option-value="id"
                         :placeholder="t('inventory.kardexSupplier.chooseSupplier')"
                         :filter-placeholder="t('inventory.kardexSupplier.findSupplier')"
-                        :filter-fields="['name', 'code', 'trade_name', 'contact_name']"
+                        :filter-fields="['companyName', 'name', 'code', 'trade_name', 'contact_name']"
                         filter
                         fluid
-                    >
-                        <template #option="{ option }">
-                            <span>{{ option.name }}<template v-if="option.trade_name && option.trade_name !== option.name"> · {{ option.trade_name }}</template></span>
-                        </template>
-                    </Select>
+                    />
                 </div>
                 <div v-else-if="mode === 'kardex'" class="search-field">
                     <label for="kardex-product">{{ t('common.product') }} *</label>
