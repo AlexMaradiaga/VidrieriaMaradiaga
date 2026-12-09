@@ -8,6 +8,7 @@ use App\Modules\Inventory\Application\Ports\InventoryMovementQueryInterface;
 use Brick\Math\BigDecimal;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Facades\DB;
 
 final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
@@ -45,16 +46,15 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
                 ->all(),
 
             'suppliers' => DB::table('inventory_suppliers')
-                ->orderByRaw("COALESCE(NULLIF(trade_name, ''), legal_name)")
+                ->orderBy('legal_name')
                 ->orderBy('id')
-                ->get(['id', 'code', 'legal_name', 'trade_name'])
+                ->get(['id', 'legal_name', 'code', 'trade_name', 'contact_name'])
                 ->map(static fn (object $row): array => [
                     'id' => (int) $row->id,
-                    'name' => $row->code.' — '.(
-                        trim((string) $row->trade_name) !== ''
-                            ? $row->trade_name
-                            : $row->legal_name
-                    ),
+                    'name' => $row->legal_name,
+                    'code' => $row->code,
+                    'trade_name' => $row->trade_name,
+                    'contact_name' => $row->contact_name,
                 ])
                 ->all(),
         ];
@@ -85,7 +85,7 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
             )
             ->leftJoin('users as u', 'u.id', '=', 'm.created_by');
 
-        foreach (['direction', 'status', 'reason', 'supplier_id'] as $key) {
+        foreach (['status', 'reason', 'supplier_id'] as $key) {
             if (! empty($filters[$key])) {
                 $query->where('m.'.$key, $filters[$key]);
             }
@@ -126,9 +126,6 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
             $query->where(function (Builder $search) use ($pattern): void {
                 $search
                     ->where('m.reference', 'like', $pattern)
-                    ->orWhere('m.requested_by', 'like', $pattern)
-                    ->orWhere('m.customer_name', 'like', $pattern)
-                    ->orWhere('m.customer_address', 'like', $pattern)
                     ->orWhereExists(
                         function (Builder $lines) use ($pattern): void {
                             $lines
@@ -157,15 +154,10 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
                 'm.direction',
                 'm.document_date',
                 'm.reference',
-                'm.requested_by',
-                'm.customer_name',
-                'm.customer_address',
                 'm.reason',
                 'm.status',
                 'm.posted_at',
-                DB::raw(
-                    "COALESCE(NULLIF(s.trade_name, ''), s.legal_name) as supplier"
-                ),
+                's.legal_name as supplier',
                 'u.name as creator',
             ])
             ->selectRaw(
@@ -175,11 +167,7 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
             ->orderByDesc('m.document_date')
             ->orderByDesc('m.id');
 
-        return $this->page(
-            $query,
-            (int) ($filters['page'] ?? 1),
-            ! empty($filters['print']) ? 2000 : 20,
-        );
+        return $this->page($query, (int) ($filters['page'] ?? 1));
     }
 
     public function entry(int $movementId, int $page = 1): ?array
@@ -200,9 +188,6 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
                 'm.direction',
                 'm.document_date',
                 'm.reference',
-                'm.requested_by',
-                'm.customer_name',
-                'm.customer_address',
                 'm.reason',
                 'm.status',
                 'm.notes',
@@ -210,9 +195,7 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
                 'm.posted_at',
                 'm.cancelled_at',
                 'm.cancellation_reason',
-                DB::raw(
-                    "COALESCE(NULLIF(s.trade_name, ''), s.legal_name) as supplier"
-                ),
+                's.legal_name as supplier',
                 'c.name as creator',
                 'p.name as poster',
                 'x.name as canceller',
@@ -431,10 +414,65 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
             ],
             'rows' => $this->page(
                 $rows,
-                (int) ($filters['page'] ?? 1),
-                ! empty($filters['print']) ? 2000 : 20,
+                (int) ($filters['page'] ?? 1)
             ),
         ];
+    }
+
+    public function supplierInventory(int $supplierId, ?int $locationId): array
+    {
+        // Las compras anteriores pueden asociar productos que aún no figuran en el catálogo del proveedor.
+        $purchased = DB::table('inventory_movement_lines as ml')
+            ->join('inventory_movements as m', 'm.id', '=', 'ml.movement_id')
+            ->where('m.supplier_id', $supplierId)
+            ->where('m.status', 'posted')
+            ->where('m.direction', 'inbound')
+            ->where('m.reason', 'purchase')
+            ->select('ml.product_id');
+
+        $associatedProducts = DB::table('inventory_supplier_products')
+            ->where('supplier_id', $supplierId)
+            ->where('active', true)
+            ->select('product_id')
+            ->union($purchased);
+
+        $stock = DB::table('inventory_stock_balances')
+            ->when($locationId !== null, fn (Builder $query) => $query->where('location_id', $locationId))
+            ->select('product_id')
+            ->selectRaw('SUM(quantity) AS quantity')
+            ->groupBy('product_id');
+
+        $rows = DB::table('inventory_products as p')
+            ->joinSub(clone $associatedProducts, 'associated', 'associated.product_id', '=', 'p.id')
+            ->join('inventory_units as u', 'u.id', '=', 'p.base_unit_id')
+            ->join('inventory_categories as c', 'c.id', '=', 'p.category_id')
+            ->leftJoinSub($stock, 'stock', 'stock.product_id', '=', 'p.id')
+            ->leftJoin('inventory_supplier_products as catalog', function (JoinClause $join) use ($supplierId): void {
+                $join->on('catalog.product_id', '=', 'p.id')->where('catalog.supplier_id', $supplierId)->where('catalog.active', true);
+            })
+            ->where('p.track_stock', true)
+            ->orderBy('p.name')
+            ->orderBy('p.id')
+            ->select('p.id', 'p.sku', 'p.name', 'p.description', 'c.name as category', 'u.symbol as unit', 'catalog.supplier_sku')
+            ->selectRaw('CAST(COALESCE(stock.quantity, 0) AS VARCHAR(80)) AS quantity')
+            ->get();
+
+        $attributes = DB::table('inventory_product_attributes as a')
+            ->leftJoin('inventory_attribute_options as o', 'o.id', '=', 'a.attribute_option_id')
+            ->whereIn('a.product_id', $associatedProducts)
+            ->select('a.product_id', 'a.value_text', 'o.label', 'o.value')
+            ->get()
+            ->groupBy('product_id');
+
+        return $rows->map(fn (object $row): array => [
+            ...$this->row($row),
+            'attributes' => $attributes->get($row->id, collect())
+                ->flatMap(static fn (object $attribute): array => [$attribute->label, $attribute->value, $attribute->value_text])
+                ->filter(static fn (?string $value): bool => $value !== null && trim($value) !== '')
+                ->unique()
+                ->values()
+                ->all(),
+        ])->all();
     }
 
     private function dates(
@@ -468,13 +506,9 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
         return (string) $result->total;
     }
 
-    private function page(
-        Builder $query,
-        int $page,
-        int $perPage = 20,
-    ): array
+    private function page(Builder $query, int $page): array
     {
-        $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+        $paginator = $query->paginate(20, ['*'], 'page', $page);
 
         return [
             'data' => $paginator->getCollection()

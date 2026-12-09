@@ -69,7 +69,7 @@ const rawModules: NavModule[] = [
                 permission: "inventory.entries.view",
             },
             {
-                label: "Kardex por producto",
+                label: "Kardex",
                 icon: "pi-list",
                 href: "/inventory/kardex",
                 permission: "inventory.kardex.view",

@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import Button from 'primevue/button';
 import Tag from 'primevue/tag';
+import Select from 'primevue/select';
 import { useI18n } from 'vue-i18n';
 import InventoryNav from '../../Components/Common/InventoryNav.vue';
-import brandLogo from '../../assets/vidrieria-maradiaga-logo.png';
 
 interface Option {
     id: number;
@@ -15,7 +15,9 @@ interface Option {
 interface Options {
     products: Option[];
     locations: Option[];
-    suppliers: Option[];
+    suppliers: (Option & {
+        trade_name?: string | null;
+    })[];
 }
 
 interface Pagination<T> {
@@ -26,17 +28,16 @@ interface Pagination<T> {
 }
 
 interface Filters {
+    view?: 'product' | 'supplier';
     from: string | null;
     to: string | null;
     product_id: number | null;
     location_id: number | null;
     page: number;
     search?: string;
-    direction?: string | null;
     status?: string | null;
     reason?: string | null;
     supplier_id?: number | null;
-    print?: boolean;
 }
 
 interface EntryRow {
@@ -47,9 +48,6 @@ interface EntryRow {
     reason: string;
     status: string;
     reference: string | null;
-    requested_by: string | null;
-    customer_name: string | null;
-    customer_address: string | null;
     supplier: string | null;
     creator: string | null;
     total_cost: string;
@@ -126,6 +124,18 @@ interface Ledger {
     rows: Pagination<LedgerRow>;
 }
 
+interface SupplierProduct {
+    id: number;
+    sku: string;
+    name: string;
+    description: string | null;
+    category: string;
+    unit: string;
+    quantity: string;
+    supplier_sku: string | null;
+    attributes: string[];
+}
+
 const props = defineProps<{
     mode: 'entries' | 'detail' | 'kardex';
     filters: Filters | null;
@@ -133,6 +143,7 @@ const props = defineProps<{
     entries: Pagination<EntryRow> | null;
     entry: EntryDetail | null;
     ledger: Ledger | null;
+    supplierInventory?: SupplierProduct[] | null;
 }>();
 
 const page = usePage<{
@@ -148,7 +159,6 @@ const emptyFilters = (): Filters => ({
     location_id: null,
     supplier_id: null,
     search: '',
-    direction: '',
     status: '',
     reason: '',
     page: 1,
@@ -162,11 +172,29 @@ const form = reactive<Filters>({
 watch(
     () => props.filters,
     (filters) => {
-        Object.assign(form, emptyFilters(), filters ?? {});
+        Object.assign(form, emptyFilters(), { view: undefined }, filters ?? {});
     },
 );
 
+const supplierView = computed(() => props.mode === 'kardex' && props.filters?.view === 'supplier');
+const supplierName = computed(() => props.options?.suppliers.find((supplier) => supplier.id === props.filters?.supplier_id)?.name);
+const inventorySearch = ref('');
+const normalizeSearch = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const visibleSupplierProducts = computed(() => {
+    const products = props.supplierInventory ?? [];
+    const terms = normalizeSearch(inventorySearch.value).trim().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return products;
+
+    return products.filter((product) => {
+        const searchable = normalizeSearch([
+            product.sku, product.name, product.description, product.category, product.supplier_sku, ...product.attributes,
+        ].join(' '));
+        return terms.every((term) => searchable.includes(term));
+    });
+});
+
 const title = computed(() => {
+    if (supplierView.value) return t('inventory.kardexSupplier.title');
     if (props.mode === 'detail') {
         return t('inventory.history.movementTitle',{id:props.entry?.header.id ?? ''});
     }
@@ -193,41 +221,6 @@ const locationName = computed(() =>
         (location) => location.id === props.filters?.location_id,
     )?.name ?? t('inventory.history.allLocations'),
 );
-
-const productName = computed(() =>
-    props.options?.products.find(
-        (product) => product.id === props.filters?.product_id,
-    )?.name ?? 'Todos los productos',
-);
-
-const supplierName = computed(() =>
-    props.options?.suppliers.find(
-        (supplier) => supplier.id === props.filters?.supplier_id,
-    )?.name ?? 'Todos los proveedores',
-);
-
-const reportPeriod = computed(() => {
-    const from = props.filters?.from ? date(props.filters.from) : 'Inicio';
-    const to = props.filters?.to ? date(props.filters.to) : 'Actualidad';
-
-    return `${from} — ${to}`;
-});
-
-const issuedAt = new Intl.DateTimeFormat('es-HN', {
-    dateStyle: 'long',
-    timeStyle: 'short',
-}).format(new Date());
-
-onMounted(() => {
-    if (!props.filters?.print) return;
-
-    void nextTick(() => {
-        window.addEventListener('afterprint', () => window.close(), {
-            once: true,
-        });
-        window.setTimeout(() => window.print(), 350);
-    });
-});
 
 function allowed(permission: string): boolean {
     return page.props.auth.permissions.includes(permission);
@@ -327,7 +320,6 @@ function navigate(filters: Filters, targetPage = 1): void {
     for (const [key, value] of Object.entries(filters)) {
         if (
             key !== 'page' &&
-            key !== 'print' &&
             value !== null &&
             value !== undefined &&
             value !== ''
@@ -344,26 +336,6 @@ function navigate(filters: Filters, targetPage = 1): void {
 
 function search(): void {
     navigate(form);
-}
-
-function printReport(): void {
-    const parameters = new URLSearchParams();
-
-    for (const [key, value] of Object.entries(props.filters ?? {})) {
-        if (
-            key !== 'page' &&
-            key !== 'print' &&
-            value !== null &&
-            value !== undefined &&
-            value !== ''
-        ) {
-            parameters.set(key, String(value));
-        }
-    }
-
-    parameters.set('print', '1');
-    parameters.set('page', '1');
-    window.open(`${listPath.value}?${parameters.toString()}`, '_blank', 'noopener');
 }
 
 function changePage(targetPage: number): void {
@@ -386,46 +358,31 @@ function changePage(targetPage: number): void {
     <Head :title="`${title} | ${t('common.appName')}`" />
 
     <main class="history">
-        <InventoryNav class="no-print" />
+        <InventoryNav />
 
-        <section
-            v-if="(mode === 'kardex' && ledger) || (mode === 'entries' && entries)"
-            class="print-report-header"
-        >
-            <div class="print-brand">
-                <img :src="brandLogo" alt="Vidriería Maradiaga" />
-                <div>
-                    <strong>VIDRIERÍA MARADIAGA</strong>
-                    <span>Sistema de gestión empresarial</span>
-                </div>
-            </div>
-
-            <div class="print-report-title">
-                <small>REPORTE DE INVENTARIO</small>
-                <h1>
-                    {{ mode === 'kardex'
-                        ? 'Kardex valorizado por producto'
-                        : 'Auditoría de movimientos' }}
-                </h1>
-                <span>Emitido: {{ issuedAt }}</span>
-            </div>
-        </section>
-
-        <h1 class="screen-title">{{ title }}</h1>
+        <h1>{{ title }}</h1>
 
         <p v-if="mode === 'entries'" class="hint">
-            Auditoría general de entradas, salidas, traslados y ajustes. Aquí se
-            consulta qué operación se realizó, cuándo, en qué ubicación, con qué
-            referencia, proveedor y usuario responsable.
+            Audita todas las operaciones que afectaron el inventario: entradas,
+            salidas, traslados y ajustes. Consulta qué cambió, cuándo, en qué
+            ubicación y quién lo registró.
         </p>
 
-        <p v-if="mode === 'kardex'" class="hint screen-only">
-            {{t('inventory.history.kardexHint')}}
+        <nav v-if="mode === 'kardex'" class="kardex-views" aria-label="Kardex">
+            <Link href="/inventory/kardex" :aria-current="!supplierView ? 'page' : undefined">
+                {{ t('inventory.kardexSupplier.byProduct') }}
+            </Link>
+            <Link href="/inventory/kardex?view=supplier" :aria-current="supplierView ? 'page' : undefined">
+                {{ t('inventory.kardexSupplier.bySupplier') }}
+            </Link>
+        </nav>
+        <p v-if="mode === 'kardex'" class="hint">
+            {{ supplierView ? t('inventory.kardexSupplier.hint') : t('inventory.history.kardexHint') }}
         </p>
 
         <form
             v-if="mode !== 'detail' && options"
-            class="panel no-print"
+            class="panel"
             @submit.prevent="search"
         >
             <div class="filters">
@@ -438,29 +395,44 @@ function changePage(targetPage: number): void {
                     />
                 </label>
 
-                <label>
-                    {{t('common.product')}}{{ mode === 'kardex' ? ' *' : '' }}
-
-                    <select
-                        v-model="form.product_id"
-                        :required="mode === 'kardex'"
+                <div v-if="supplierView" class="search-field">
+                    <label for="kardex-supplier">{{ t('inventory.history.supplier') }} *</label>
+                    <Select
+                        v-model="form.supplier_id"
+                        input-id="kardex-supplier"
+                        :options="options.suppliers"
+                        option-label="name"
+                        option-value="id"
+                        :placeholder="t('inventory.kardexSupplier.chooseSupplier')"
+                        :filter-placeholder="t('inventory.kardexSupplier.findSupplier')"
+                        :filter-fields="['name', 'code', 'trade_name', 'contact_name']"
+                        filter
+                        fluid
                     >
-                        <option
-                            :value="null"
-                            :disabled="mode === 'kardex'"
-                        >
-                            {{
-                                mode === 'kardex'
-                                    ? t('inventory.history.chooseProduct')
-                                    : t('common.all')
-                            }}
-                        </option>
-
-                        <option
-                            v-for="product in options.products"
-                            :key="product.id"
-                            :value="product.id"
-                        >
+                        <template #option="{ option }">
+                            <span>{{ option.name }}<template v-if="option.trade_name && option.trade_name !== option.name"> · {{ option.trade_name }}</template></span>
+                        </template>
+                    </Select>
+                </div>
+                <div v-else-if="mode === 'kardex'" class="search-field">
+                    <label for="kardex-product">{{ t('common.product') }} *</label>
+                    <Select
+                        v-model="form.product_id"
+                        input-id="kardex-product"
+                        :options="options.products"
+                        option-label="name"
+                        option-value="id"
+                        :placeholder="t('inventory.history.chooseProduct')"
+                        :filter-placeholder="t('inventory.kardexSupplier.findProduct')"
+                        filter
+                        fluid
+                    />
+                </div>
+                <label v-else>
+                    {{ t('common.product') }}
+                    <select v-model="form.product_id">
+                        <option :value="null">{{ t('common.all') }}</option>
+                        <option v-for="product in options.products" :key="product.id" :value="product.id">
                             {{ product.name }}
                         </option>
                     </select>
@@ -484,7 +456,7 @@ function changePage(targetPage: number): void {
                     </select>
                 </label>
 
-                <label>
+                <label v-if="!supplierView">
                     {{
                         mode === 'kardex'
                             ? t('inventory.history.fromPosted')
@@ -493,7 +465,7 @@ function changePage(targetPage: number): void {
                     <input v-model="form.from" type="date" />
                 </label>
 
-                <label>
+                <label v-if="!supplierView">
                     {{
                         mode === 'kardex'
                             ? t('inventory.history.toPosted')
@@ -507,16 +479,6 @@ function changePage(targetPage: number): void {
                 </label>
 
                 <template v-if="mode === 'entries'">
-                    <label>
-                        {{t('inventory.history.direction')}}
-
-                        <select v-model="form.direction">
-                            <option value="">Todos los movimientos</option>
-                            <option value="inbound">Entradas</option>
-                            <option value="outbound">Salidas</option>
-                        </select>
-                    </label>
-
                     <label>
                         {{t('inventory.history.supplier')}}
 
@@ -581,11 +543,12 @@ function changePage(targetPage: number): void {
             <div class="actions">
                 <Button
                     type="submit"
+                    :disabled="mode === 'kardex' && !(supplierView ? form.supplier_id : form.product_id)"
                     :label="t('inventory.history.consult')"
                     icon="pi pi-search"
                 />
 
-                <Link :href="listPath">{{t('inventory.history.clear')}}</Link>
+                <Link :href="supplierView ? '/inventory/kardex?view=supplier' : listPath">{{t('inventory.history.clear')}}</Link>
             </div>
         </form>
 
@@ -594,57 +557,9 @@ function changePage(targetPage: number): void {
             v-if="mode === 'entries' && entries"
             class="panel"
         >
-            <div class="report-heading screen-only">
-                <h2>{{t('inventory.history.found',{total:entries.total})}}</h2>
+            <h2>{{t('inventory.history.found',{total:entries.total})}}</h2>
 
-                <Button
-                    :label="t('inventory.history.printAudit')"
-                    icon="pi pi-print"
-                    severity="secondary"
-                    @click="printReport"
-                />
-            </div>
-
-            <section class="print-report-data audit-report-data">
-                <div>
-                    <span>Período consultado</span>
-                    <strong>{{ reportPeriod }}</strong>
-                </div>
-                <div>
-                    <span>Producto</span>
-                    <strong>{{ productName }}</strong>
-                </div>
-                <div>
-                    <span>Ubicación</span>
-                    <strong>{{ locationName }}</strong>
-                </div>
-                <div>
-                    <span>Proveedor</span>
-                    <strong>{{ supplierName }}</strong>
-                </div>
-                <div>
-                    <span>Tipo de movimiento</span>
-                    <strong>{{ filters?.direction ? direction(filters.direction) : 'Todos' }}</strong>
-                </div>
-                <div>
-                    <span>Motivo</span>
-                    <strong>
-                        {{ filters?.reason ? reason(filters.reason) : 'Todos' }}
-                    </strong>
-                </div>
-                <div>
-                    <span>Estado</span>
-                    <strong>
-                        {{ filters?.status ? status(filters.status) : 'Todos' }}
-                    </strong>
-                </div>
-                <div>
-                    <span>Movimientos encontrados</span>
-                    <strong>{{ entries.total }}</strong>
-                </div>
-            </section>
-
-            <p class="hint screen-only">
+            <p class="hint">
                 {{t('inventory.history.filterHelp')}}
             </p>
 
@@ -664,7 +579,7 @@ function changePage(targetPage: number): void {
                             <th>{{t('common.status')}}</th>
                             <th class="number">{{t('inventory.history.amount')}}</th>
                             <th>{{t('inventory.history.registeredBy')}}</th>
-                            <th class="no-print">{{t('common.action')}}</th>
+                            <th>{{t('common.action')}}</th>
                         </tr>
                     </thead>
 
@@ -685,8 +600,6 @@ function changePage(targetPage: number): void {
                                 <small>
                                     {{ item.reference ?? t('inventory.history.noReference') }}
                                 </small>
-                                <small v-if="item.customer_name">Cliente: {{ item.customer_name }}</small>
-                                <small v-if="item.requested_by">Solicitó: {{ item.requested_by }}</small>
                             </td>
 
                             <td>{{ item.supplier ?? t('inventory.history.notApplicable') }}</td>
@@ -710,7 +623,7 @@ function changePage(targetPage: number): void {
 
                             <td>{{ item.creator ?? '—' }}</td>
 
-                            <td class="no-print">
+                            <td>
                                 <Link
                                     :href="`/inventory/entries/${item.id}`"
                                 >
@@ -727,11 +640,6 @@ function changePage(targetPage: number): void {
                     </tbody>
                 </table>
             </div>
-
-            <footer class="print-report-footer">
-                <span>Vidriería Maradiaga ERP</span>
-                <span>Documento generado el {{ issuedAt }}</span>
-            </footer>
         </section>
 
         <!-- Detalle de un movimiento -->
@@ -764,21 +672,6 @@ function changePage(targetPage: number): void {
                         <dd>
                             {{ entry.header.reference ?? t('inventory.history.noReference') }}
                         </dd>
-                    </div>
-
-                    <div v-if="entry.header.requested_by">
-                        <dt>Solicitado por</dt>
-                        <dd>{{ entry.header.requested_by }}</dd>
-                    </div>
-
-                    <div v-if="entry.header.customer_name">
-                        <dt>Cliente</dt>
-                        <dd>{{ entry.header.customer_name }}</dd>
-                    </div>
-
-                    <div v-if="entry.header.customer_address">
-                        <dt>Domicilio del cliente</dt>
-                        <dd>{{ entry.header.customer_address }}</dd>
                     </div>
 
                     <div>
@@ -942,52 +835,68 @@ function changePage(targetPage: number): void {
             </section>
         </template>
 
-        <!-- Kardex -->
-        <template v-if="mode === 'kardex'">
+        <template v-if="supplierView">
+            <p v-if="supplierInventory == null" class="panel">{{ t('inventory.kardexSupplier.chooseForInventory') }}</p>
+            <section v-else class="panel">
+                <h2>{{ supplierName }}</h2>
+                <p class="hint">{{ locationName }}</p>
+                <label class="supplier-search">
+                    {{ t('inventory.kardexSupplier.filterInventory') }}
+                    <input v-model="inventorySearch" type="search" maxlength="150"
+                        :placeholder="t('inventory.kardexSupplier.filterExample')" />
+                </label>
+                <p class="hint" role="status">
+                    {{ t('inventory.kardexSupplier.results', { displayed: visibleSupplierProducts.length, total: supplierInventory.length }) }}
+                </p>
+                <div class="table-wrap" tabindex="0" role="region" :aria-label="t('inventory.kardexSupplier.title')">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">SKU</th>
+                                <th scope="col">{{ t('common.product') }}</th>
+                                <th scope="col">{{ t('inventory.kardexSupplier.category') }}</th>
+                                <th scope="col">{{ t('inventory.kardexSupplier.baseUnit') }}</th>
+                                <th scope="col" class="number">{{ t('inventory.kardexSupplier.stock') }}</th>
+                                <th scope="col">{{ t('inventory.kardexSupplier.details') }}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="product in visibleSupplierProducts" :key="product.id">
+                                <th scope="row">{{ product.sku }}</th>
+                                <td>{{ product.name }}</td>
+                                <td>{{ product.category }}</td>
+                                <td>{{ product.unit }}</td>
+                                <td class="number">{{ quantity(product.quantity) }}</td>
+                                <td>
+                                    <Link href="/inventory/kardex" :data="{ product_id: product.id, location_id: filters?.location_id ?? undefined }">
+                                        {{ t('inventory.history.viewKardex') }}
+                                    </Link>
+                                </td>
+                            </tr>
+                            <tr v-if="!visibleSupplierProducts.length">
+                                <td colspan="6">{{ t(supplierInventory.length ? 'inventory.kardexSupplier.noMatches' : 'inventory.kardexSupplier.empty') }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </template>
+
+        <!-- Kardex por producto -->
+        <template v-if="mode === 'kardex' && !supplierView">
             <p v-if="!ledger" class="panel">
                 {{t('inventory.history.chooseForLedger')}}
             </p>
 
             <template v-else>
-                <div class="report-heading screen-only">
-                    <h2>
-                        {{ ledger.product.sku }} —
-                        {{ ledger.product.name }}
-                    </h2>
+                <h2>
+                    {{ ledger.product.sku }} —
+                    {{ ledger.product.name }}
+                </h2>
 
-                    <Button
-                        class="no-print"
-                        :label="t('inventory.history.printKardex')"
-                        icon="pi pi-print"
-                        severity="secondary"
-                        @click="printReport"
-                    />
-                </div>
-
-                <p class="hint screen-only">
+                <p class="hint">
                     {{t('inventory.history.ledgerScope',{unit:ledger.product.unit,location:locationName})}}
                 </p>
-
-                <section class="print-report-data">
-                    <div>
-                        <span>Producto</span>
-                        <strong>
-                            {{ ledger.product.sku }} — {{ ledger.product.name }}
-                        </strong>
-                    </div>
-                    <div>
-                        <span>Unidad de control</span>
-                        <strong>{{ ledger.product.unit }}</strong>
-                    </div>
-                    <div>
-                        <span>Ubicación</span>
-                        <strong>{{ locationName }}</strong>
-                    </div>
-                    <div>
-                        <span>Período consultado</span>
-                        <strong>{{ reportPeriod }}</strong>
-                    </div>
-                </section>
 
                 <div class="stats">
                     <div class="stat">
@@ -1140,17 +1049,12 @@ function changePage(targetPage: number): void {
                         </table>
                     </div>
                 </section>
-
-                <footer class="print-report-footer">
-                    <span>Vidriería Maradiaga ERP</span>
-                    <span>Documento generado el {{ issuedAt }}</span>
-                </footer>
             </template>
         </template>
 
         <nav
             v-if="pagination"
-            class="pagination no-print"
+            class="pagination"
             :aria-label="t('inventory.history.pagination')"
         >
             <Button
@@ -1273,18 +1177,32 @@ a:focus-visible,
     margin-top: 1rem;
 }
 
-.report-heading {
+.kardex-views {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
     flex-wrap: wrap;
+    gap: .5rem;
 }
 
-.print-report-header,
-.print-report-data,
-.print-report-footer {
-    display: none;
+.kardex-views a {
+    padding: .65rem .9rem;
+    border: 1px solid var(--p-content-border-color, #cbd5e1);
+    border-radius: .5rem;
+}
+
+.kardex-views a[aria-current="page"] {
+    background: var(--p-highlight-background);
+    color: var(--p-highlight-color);
+    border-color: var(--p-primary-color);
+}
+
+.search-field {
+    display: grid;
+    align-content: start;
+    gap: .5rem;
+}
+
+.supplier-search {
+    max-width: 32rem;
 }
 
 .table-wrap {
@@ -1389,191 +1307,6 @@ dd {
 
     .pagination {
         justify-content: center;
-    }
-}
-
-@media print {
-    @page {
-        size: landscape;
-        margin: 12mm;
-    }
-
-    .no-print,
-    .screen-only,
-    .screen-title {
-        display: none !important;
-    }
-
-    .history {
-        max-width: none;
-        padding: 0;
-        color: #000;
-        background: #fff;
-        font-family: Arial, Helvetica, sans-serif;
-    }
-
-    .print-report-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 2rem;
-        padding: 0 0 0.75rem;
-        margin-bottom: 0.9rem;
-        border-bottom: 3px solid #0f766e;
-    }
-
-    .print-brand {
-        display: flex;
-        align-items: center;
-        gap: 0.8rem;
-    }
-
-    .print-brand img {
-        width: 120px;
-        height: 58px;
-        object-fit: contain;
-    }
-
-    .print-brand strong,
-    .print-brand span {
-        display: block;
-    }
-
-    .print-brand strong {
-        color: #0f172a;
-        font-size: 11pt;
-        letter-spacing: 0.05em;
-    }
-
-    .print-brand span {
-        margin-top: 0.2rem;
-        color: #475569;
-        font-size: 8pt;
-    }
-
-    .print-report-title {
-        text-align: right;
-    }
-
-    .print-report-title small,
-    .print-report-title span {
-        display: block;
-        color: #475569;
-        font-size: 8pt;
-    }
-
-    .print-report-title h1 {
-        margin: 0.2rem 0;
-        color: #0f172a;
-        font-size: 17pt;
-    }
-
-    .print-report-data {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 0.55rem 1.2rem;
-        margin: 0 0 0.9rem;
-        padding: 0.75rem 0.9rem;
-        border: 1px solid #cbd5e1;
-        border-left: 4px solid #0f766e;
-        background: #f8fafc;
-    }
-
-    .audit-report-data {
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-
-    .print-report-data span,
-    .print-report-data strong {
-        display: block;
-    }
-
-    .print-report-data span {
-        color: #64748b;
-        font-size: 7.5pt;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-    }
-
-    .print-report-data strong {
-        margin-top: 0.18rem;
-        color: #0f172a;
-        font-size: 9pt;
-        overflow-wrap: anywhere;
-    }
-
-    .stats {
-        gap: 0.55rem;
-        margin-bottom: 0.7rem;
-    }
-
-    .stat {
-        padding: 0.65rem 0.8rem;
-        border-radius: 0.25rem;
-        border-top: 3px solid #0f766e;
-        background: #f8fafc;
-        font-size: 8pt;
-    }
-
-    .stat strong {
-        margin-top: 0.3rem;
-        font-size: 14pt;
-    }
-
-    .panel {
-        margin: 0.65rem 0 0;
-        padding: 0;
-        border: 0;
-        border-radius: 0;
-        box-shadow: none;
-        background: #fff;
-    }
-
-    .table-wrap {
-        overflow: visible;
-    }
-
-    table {
-        font-size: 8pt;
-        border: 1px solid #cbd5e1;
-    }
-
-    thead {
-        display: table-header-group;
-    }
-
-    tr {
-        break-inside: avoid;
-    }
-
-    th {
-        background: #0f766e !important;
-        color: #fff !important;
-        font-size: 7.5pt;
-        text-transform: uppercase;
-        letter-spacing: 0.02em;
-    }
-
-    th,
-    td {
-        padding: 0.38rem 0.42rem;
-        color: #000;
-        border-color: #cbd5e1;
-    }
-
-    tbody tr:nth-child(even) td {
-        background: #f8fafc !important;
-    }
-
-    .print-report-footer {
-        display: flex;
-        justify-content: space-between;
-        gap: 1rem;
-        margin-top: 0.8rem;
-        padding-top: 0.45rem;
-        border-top: 1px solid #94a3b8;
-        color: #64748b;
-        font-size: 7.5pt;
     }
 }
 </style>

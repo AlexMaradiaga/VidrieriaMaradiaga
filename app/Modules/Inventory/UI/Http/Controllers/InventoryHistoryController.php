@@ -41,7 +41,6 @@ final class InventoryHistoryController extends Controller
 
         $validated = $request->validate([
             'page' => ['nullable', 'integer', 'min:1', 'max:100000'],
-            'print' => ['nullable', 'boolean'],
         ]);
 
         $entry = $query->entry(
@@ -67,6 +66,11 @@ final class InventoryHistoryController extends Controller
     ): Response {
         Gate::authorize('inventory.kardex.view');
 
+        $view = $request->validate(['view' => ['nullable', Rule::in(['product', 'supplier'])]])['view'] ?? 'product';
+        if ($view === 'supplier') {
+            return $this->supplierInventory($request, $query);
+        }
+
         $filters = $this->filters($request, true);
 
         $ledger = $filters['product_id'] === null
@@ -85,6 +89,31 @@ final class InventoryHistoryController extends Controller
             'entries' => null,
             'entry' => null,
             'ledger' => $ledger,
+        ]);
+    }
+
+    private function supplierInventory(Request $request, InventoryMovementQueryInterface $query): Response
+    {
+        $data = $request->validate([
+            'supplier_id' => ['nullable', 'integer', 'min:1', Rule::exists('inventory_suppliers', 'id')],
+            'location_id' => ['nullable', 'integer', 'min:1', Rule::exists('inventory_locations', 'id')],
+        ]);
+
+        $supplierId = isset($data['supplier_id']) ? (int) $data['supplier_id'] : null;
+        $locationId = isset($data['location_id']) ? (int) $data['location_id'] : null;
+
+        return Inertia::render('Inventory/History', [
+            'mode' => 'kardex',
+            'filters' => [
+                'view' => 'supplier',
+                'supplier_id' => $supplierId,
+                'location_id' => $locationId,
+            ],
+            'options' => $query->options(),
+            'entries' => null,
+            'entry' => null,
+            'ledger' => null,
+            'supplierInventory' => $supplierId === null ? null : $query->supplierInventory($supplierId, $locationId),
         ]);
     }
 
@@ -122,10 +151,6 @@ final class InventoryHistoryController extends Controller
 
         if (! $kardex) {
             $rules['search'] = ['nullable', 'string', 'max:100'];
-            $rules['direction'] = [
-                'nullable',
-                Rule::in(['inbound', 'outbound']),
-            ];
             $rules['status'] = [
                 'nullable',
                 Rule::in(['draft', 'posted', 'cancelled']),
@@ -157,7 +182,6 @@ final class InventoryHistoryController extends Controller
         if (! $kardex) {
             $data = array_replace([
                 'search' => '',
-                'direction' => '',
                 'status' => '',
                 'reason' => '',
                 'supplier_id' => null,
@@ -173,7 +197,6 @@ final class InventoryHistoryController extends Controller
         }
 
         $data['page'] = (int) ($data['page'] ?? 1);
-        $data['print'] = $request->boolean('print');
 
         if (! $kardex) {
             $data['search'] = trim((string) ($data['search'] ?? ''));

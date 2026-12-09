@@ -13,4 +13,6 @@ interface InventoryMovementQueryInterface
     public function entry(int $movementId, int $page = 1): ?array;
 
     public function kardex(array $filters): ?array;
+
+    public function supplierInventory(int $supplierId, ?int $locationId): array;
 }
