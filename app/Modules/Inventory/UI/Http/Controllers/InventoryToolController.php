@@ -222,6 +222,7 @@ final class InventoryToolController extends Controller
     {
         Gate::authorize('inventory.tools.assign');
         $data = $request->validate([
+            'assignment_id' => ['required', 'integer', 'min:1'],
             'returned_at' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
             'condition_return' => ['required', Rule::in(['good', 'fair', 'damaged', 'maintenance'])],
             'notes' => ['nullable', 'string', 'max:1000'],
@@ -231,12 +232,20 @@ final class InventoryToolController extends Controller
 
         try {
             DB::transaction(function () use ($data, $request, $toolId, &$deterioration): void {
-                $assignment = DB::table('inventory_tool_assignments')
-                    ->where('tool_id', $toolId)->whereNull('returned_at')
+                $tool = DB::table('inventory_tools')
+                    ->where('id', $toolId)->whereNull('deleted_at')
                     ->lockForUpdate()->first();
 
+                if ($tool === null) {
+                    throw new DomainException('La herramienta no existe.');
+                }
+
+                $assignment = DB::table('inventory_tool_assignments')
+                    ->where('tool_id', $toolId)->where('id', $data['assignment_id'])
+                    ->whereNull('returned_at')->lockForUpdate()->first();
+
                 if ($assignment === null) {
-                    throw new DomainException('La herramienta no tiene una asignación activa.');
+                    throw new DomainException('La asignación ya fue devuelta o cambió. Actualiza el listado antes de recibir la herramienta.');
                 }
 
                 if ($data['returned_at'] < (string) $assignment->assigned_at) {
@@ -289,7 +298,9 @@ final class InventoryToolController extends Controller
         }
 
         if ($deterioration !== null) {
-            return back()->with('warning', $deterioration.' La herramienta quedó bloqueada hasta revisión.');
+            $isBlocked = in_array($data['condition_return'], ['damaged', 'maintenance'], true);
+
+            return back()->with('warning', $deterioration.($isBlocked ? ' La herramienta quedó bloqueada hasta revisión.' : ''));
         }
 
         return back()->with('success', 'Devolución registrada correctamente.');

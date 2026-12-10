@@ -32,7 +32,7 @@ const selected = ref<Tool | null>(null);
 
 const tool = useForm({ code: '', name: '', brand: '', model: '', serial_number: '', condition: 'good', location_id: '' as number | '', description: '', notes: '' });
 const assignment = useForm({ employee_id: '' as number | '', assigned_at: props.today, expected_return_at: '', condition_out: 'good', notes: '' });
-const returning = useForm({ returned_at: props.today, condition_return: 'good', notes: '' });
+const returning = useForm({ assignment_id: null as number | null, returned_at: props.today, condition_return: 'good', notes: '' });
 const statusForm = useForm({ condition: 'good', notes: '' });
 
 const conditionRank = (condition: string): number => ({ good: 0, fair: 1, maintenance: 2, damaged: 3 })[condition] ?? 0;
@@ -69,6 +69,7 @@ function openReturn(item: Tool): void {
     if (item.status !== 'assigned' || !item.assignment) return;
     selected.value = item;
     returning.reset();
+    returning.assignment_id = item.assignment.id;
     returning.condition_return = item.assignment.condition_out;
     showReturn.value = true;
 }
