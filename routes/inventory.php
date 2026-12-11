@@ -31,6 +31,14 @@ Route::middleware(['auth', 'active'])
         Route::get('/entries', [InventoryHistoryController::class, 'index'])
             ->name('entries.index');
 
+        Route::get('/entries/print', [InventoryHistoryController::class, 'printMovements'])->name('entries.print');
+        Route::get('/entries/{movementId}/print', [InventoryHistoryController::class, 'printMovement'])->whereNumber('movementId')->name('entries.receipt');
+        Route::get('/kardex/print', [InventoryHistoryController::class, 'printKardex'])->name('kardex.print');
+        Route::get('/transfers/{transferId}/print', [InventoryHistoryController::class, 'printTransfer'])->whereNumber('transferId')->name('transfers.receipt');
+        Route::get('/tools/print', [InventoryToolController::class, 'printInventory'])->name('tools.print');
+        Route::get('/tools/history/print', [InventoryToolController::class, 'printHistory'])->name('tools.history.print');
+        Route::get('/tools/assignments/{assignmentId}/print/{type}', [InventoryToolController::class, 'printReceipt'])->whereNumber('assignmentId')->whereIn('type', ['delivery', 'return'])->name('tools.receipt');
+
         Route::get('/entries/create', [InventoryEntryController::class, 'create'])
             ->name('entries.create');
 
@@ -82,3 +90,4 @@ Route::middleware(['auth', 'active'])
         Route::patch('/tools/{toolId}/status', [InventoryToolController::class, 'updateStatus'])
             ->whereNumber('toolId')->name('tools.status');
     });
+

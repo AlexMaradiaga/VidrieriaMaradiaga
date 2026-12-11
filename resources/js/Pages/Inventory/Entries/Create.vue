@@ -441,6 +441,7 @@ function newEntry(): void {
         <div v-if="success" class="notice success" role="status">
             <p>{{ success }}</p>
             <p>{{t('inventory.entries.movement',{id:movementId})}}</p>
+            <a v-if="movementId !== null" :href="`/inventory/entries/${movementId}/print`" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true" /> Imprimir comprobante / PDF</a>
 
             <Button
                 type="button"
@@ -883,4 +884,6 @@ fieldset:disabled {
         padding: 1rem;
     }
 }
+.print-link{display:inline-flex;gap:.5rem;align-items:center;margin:0 .75rem .5rem 0;padding:.65rem .9rem;border:1px solid var(--p-primary-color);border-radius:.5rem;color:var(--p-primary-color);font-weight:600}
 </style>
+

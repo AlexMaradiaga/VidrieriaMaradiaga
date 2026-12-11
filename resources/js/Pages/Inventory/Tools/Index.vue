@@ -43,6 +43,10 @@ const visibleTools = computed(() => props.tools.filter(item => {
     return !term || [item.code, item.name, item.brand, item.model, item.serial_number, item.location, item.assignment?.employee]
         .filter(Boolean).join(' ').toLocaleLowerCase().includes(term);
 }));
+const printInventoryUrl = computed(() => {
+    const params = new URLSearchParams({ distribution: distributionFilter.value, availability: availabilityFilter.value, search: search.value.trim() });
+    return `/inventory/tools/print?${params.toString()}`;
+});
 const blockedTools = computed(() => props.tools.filter((item) => ['damaged', 'maintenance'].includes(item.status)));
 
 const showCreate = ref(false);
@@ -171,7 +175,7 @@ function conditionLabel(condition: string | null): string {
         </section>
 
         <section class="panel">
-            <h2>Inventario de herramientas</h2>
+            <div class="print-heading"><h2>Inventario de herramientas</h2><a :href="printInventoryUrl" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Imprimir inventario / PDF</a></div>
             <div class="distribution-guide">
                 <button v-for="group in distributions" :key="group.value" type="button" :aria-pressed="distributionFilter === group.value" :class="{ chosen: distributionFilter === group.value }" @click="distributionFilter = distributionFilter === group.value ? 'all' : group.value">
                     <strong>{{ group.label }} · {{ tools.filter(item => item.distribution_type === group.value).length }}</strong>
@@ -179,7 +183,7 @@ function conditionLabel(condition: string | null): string {
                 </button>
             </div>
             <div class="filters">
-                <label>Buscar herramienta<input v-model="search" placeholder="Código, nombre o responsable" /></label>
+                <label>Buscar herramienta<input v-model="search" maxlength="250" placeholder="Código, nombre o responsable" /></label>
                 <label>Distribución<select v-model="distributionFilter"><option value="all">Todas las distribuciones</option><option v-for="group in distributions" :key="group.value" :value="group.value">{{ group.label }}</option></select></label>
                 <label>Disponibilidad<select v-model="availabilityFilter"><option value="all">Todo el inventario</option><option value="available">Disponibles para asignar</option><option value="assigned">Asignadas o prestadas</option><option value="blocked">Dañadas o en mantenimiento</option></select></label>
             </div>
@@ -194,6 +198,7 @@ function conditionLabel(condition: string | null): string {
                     <td><template v-if="item.assignment"><strong>{{ item.assignment.employee }}</strong><small v-if="item.assignment.external">Subcontratista</small><small>Desde {{ item.assignment.assigned_at }}<template v-if="item.assignment.expected_return_at"> · Prevista {{ item.assignment.expected_return_at }}</template></small><small>Salió en condición {{ conditionLabel(item.assignment.condition_out) }}</small></template><span v-else>{{ item.distribution_type === 'workshop' ? 'Uso fijo de taller' : 'Sin asignar' }}</span></td>
                     <td><div class="row-actions">
                         <Button v-if="canAssign && item.assignable" :label="item.distribution_type === 'reserve' ? 'Prestar' : 'Asignar'" icon="pi pi-user-plus" size="small" @click="openAssign(item)" />
+                        <a v-if="item.assignment" :href="`/inventory/tools/assignments/${item.assignment.id}/print/delivery`" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Entrega</a>
                         <Button v-if="canAssign && item.assignment" label="Recibir" icon="pi pi-replay" severity="success" size="small" @click="openReturn(item)" />
                         <Button v-if="canManage && item.active && !item.assignment && item.status !== 'assigned'" label="Estado / distribución" icon="pi pi-wrench" severity="secondary" size="small" outlined @click="openStatus(item)" />
                     </div></td>
@@ -203,16 +208,17 @@ function conditionLabel(condition: string | null): string {
         </section>
 
         <section class="panel history-panel">
-            <div><h2>Historial de asignaciones y devoluciones</h2><p>Compara la condición de salida con la condición de retorno y conserva quién realizó cada operación.</p></div>
-            <div class="table"><table><thead><tr><th>Herramienta</th><th>Responsable</th><th>Asignación</th><th>Devolución</th><th>Condición</th><th>Registrado por</th></tr></thead><tbody>
+            <div class="print-heading"><h2>Historial de asignaciones y devoluciones</h2><a href="/inventory/tools/history/print" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Imprimir historial completo</a></div><div><p>Compara la condición de salida con la condición de retorno y conserva quién realizó cada operación.</p></div>
+            <div class="table"><table><thead><tr><th>Herramienta</th><th>Responsable</th><th>Asignación</th><th>Devolución</th><th>Condición</th><th>Registrado por</th><th>Comprobantes</th></tr></thead><tbody>
                 <tr v-for="row in history" :key="row.id">
                     <td>{{ row.tool }}<small>{{ distributionLabel(row.distribution_type) }}</small></td><td>{{ row.employee }}<small v-if="row.external">Subcontratista</small></td>
                     <td>{{ row.assigned_at }}<small v-if="row.expected_return_at">Prevista: {{ row.expected_return_at }}</small></td>
                     <td>{{ row.returned_at ?? 'Pendiente' }}</td>
                     <td><span>{{ conditionLabel(row.condition_out) }} → {{ conditionLabel(row.condition_return) }}</span><Tag v-if="row.deteriorated" value="Deterioro detectado" severity="danger" /><small v-if="row.notes">{{ row.notes }}</small></td>
                     <td>Entregó: {{ row.assigned_by }}<small v-if="row.returned_by">Recibió: {{ row.returned_by }}</small></td>
+                    <td><div class="row-actions"><a :href="`/inventory/tools/assignments/${row.id}/print/delivery`" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Entrega</a><a v-if="row.returned_at" :href="`/inventory/tools/assignments/${row.id}/print/return`" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Devolución</a></div></td>
                 </tr>
-                <tr v-if="!history.length"><td colspan="6">No hay asignaciones registradas.</td></tr>
+                <tr v-if="!history.length"><td colspan="7">No hay asignaciones registradas.</td></tr>
             </tbody></table></div>
         </section>
 
@@ -273,5 +279,7 @@ function conditionLabel(condition: string | null): string {
 .distribution-guide small,.filter-count{color:var(--p-text-muted-color)}
 .filters label{min-width:0}
 @media(max-width:800px){.distribution-guide,.filters{grid-template-columns:1fr}}
+.print-heading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}.print-link{display:inline-flex;align-items:center;gap:.35rem;padding:.5rem .7rem;border:1px solid var(--p-primary-color);border-radius:.5rem;color:var(--p-primary-color);font-weight:600;text-decoration:none;font-size:.85rem}
 </style>
+
 

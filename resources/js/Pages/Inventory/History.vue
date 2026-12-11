@@ -233,6 +233,17 @@ const locationName = computed(() =>
     )?.name ?? t('inventory.history.allLocations'),
 );
 
+const printUrl = computed(() => {
+    if (props.mode === 'detail') return props.entry ? `/inventory/entries/${props.entry.header.id}/print` : null;
+    if (props.mode === 'kardex' && (supplierView.value ? props.supplierInventory == null : !props.ledger)) return null;
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(props.filters ?? {})) {
+        if (key !== 'page' && value != null && value !== '') params.set(key, String(value));
+    }
+    if (supplierView.value && inventorySearch.value.trim()) params.set('inventory_search', inventorySearch.value.trim());
+    return `${listPath.value}/print?${params.toString()}`;
+});
+
 function allowed(permission: string): boolean {
     return page.props.auth.permissions.includes(permission);
 }
@@ -371,7 +382,10 @@ function changePage(targetPage: number): void {
     <main class="history">
         <InventoryNav />
 
-        <h1>{{ title }}</h1>
+        <div class="print-heading">
+            <h1>{{ title }}</h1>
+            <a v-if="printUrl" :href="printUrl" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true" /> {{ mode === 'detail' ? 'Imprimir comprobante' : 'Imprimir reporte / PDF' }}</a>
+        </div>
 
         <p v-if="mode === 'entries'" class="hint">
             Audita todas las operaciones que afectaron el inventario: entradas,
@@ -636,6 +650,7 @@ function changePage(targetPage: number): void {
                                 >
                                     {{t('inventory.history.viewDetail')}}
                                 </Link>
+                                <small><a :href="`/inventory/entries/${item.id}/print`" target="_blank" rel="noopener"><i class="pi pi-print" aria-hidden="true" /> Imprimir</a></small>
                             </td>
                         </tr>
 
@@ -1316,4 +1331,8 @@ dd {
         justify-content: center;
     }
 }
+
+.print-heading{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+.print-link{display:inline-flex;gap:.5rem;align-items:center;border:1px solid var(--p-primary-color);border-radius:.5rem;padding:.65rem .9rem;font-weight:600;text-decoration:none}
 </style>
+

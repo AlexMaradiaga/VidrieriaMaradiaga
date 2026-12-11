@@ -21,7 +21,38 @@ final class InventoryToolController extends Controller
     {
         Gate::authorize('inventory.tools.view');
 
-        $tools = DB::table('inventory_tools as tools')
+        $tools = $this->toolRows();
+        $history = $this->historyRows();
+
+        return Inertia::render('Inventory/Tools/Index', [
+            'tools' => $tools,
+            'history' => $history,
+            'employees' => DB::table('employees')
+                ->where('active', true)->whereNull('deleted_at')
+                ->orderBy('first_name')->orderBy('last_name')
+                ->get(['id', 'employee_code', 'first_name', 'last_name'])
+                ->map(fn (object $employee): array => [
+                    'id' => (int) $employee->id,
+                    'name' => trim($employee->first_name.' '.$employee->last_name),
+                    'code' => $employee->employee_code,
+                ])->all(),
+            'locations' => DB::table('inventory_locations as locations')
+                ->join('inventory_warehouses as warehouses', 'warehouses.id', '=', 'locations.warehouse_id')
+                ->where('locations.active', true)->whereNull('locations.deleted_at')
+                ->where('warehouses.active', true)->whereNull('warehouses.deleted_at')
+                ->orderBy('warehouses.name')->orderBy('locations.name')
+                ->get(['locations.id', 'locations.name', 'warehouses.name as warehouse_name'])
+                ->map(fn (object $location): array => [
+                    'id' => (int) $location->id,
+                    'name' => $location->warehouse_name.' / '.$location->name,
+                ])->all(),
+            'today' => now()->toDateString(),
+        ]);
+    }
+
+    private function toolRows(): array
+    {
+        return DB::table('inventory_tools as tools')
             ->leftJoin('inventory_locations as locations', 'locations.id', '=', 'tools.location_id')
             ->leftJoin('inventory_warehouses as warehouses', 'warehouses.id', '=', 'locations.warehouse_id')
             ->whereNull('tools.deleted_at')
@@ -64,15 +95,19 @@ final class InventoryToolController extends Controller
                     ],
                 ];
             })->all();
+    }
 
-        $history = DB::table('inventory_tool_assignments as assignments')
+    private function historyRows(bool $all = false, ?int $assignmentId = null): array
+    {
+        return DB::table('inventory_tool_assignments as assignments')
             ->join('inventory_tools as tools', 'tools.id', '=', 'assignments.tool_id')
             ->leftJoin('employees', 'employees.id', '=', 'assignments.employee_id')
             ->join('users as assigners', 'assigners.id', '=', 'assignments.assigned_by')
             ->leftJoin('users as returners', 'returners.id', '=', 'assignments.returned_by')
             ->whereNull('tools.deleted_at')
+            ->when($assignmentId !== null, fn ($query) => $query->where('assignments.id', $assignmentId))
             ->orderByDesc('assignments.id')
-            ->limit(100)
+            ->when(! $all, fn ($query) => $query->limit(100))
             ->get([
                 'assignments.id', 'assignments.assigned_at',
                 'assignments.expected_return_at', 'assignments.returned_at',
@@ -112,31 +147,80 @@ final class InventoryToolController extends Controller
                     'returned_by' => $assignment->returned_by_name,
                 ];
             })->all();
+    }
 
-        return Inertia::render('Inventory/Tools/Index', [
-            'tools' => $tools,
-            'history' => $history,
-            'employees' => DB::table('employees')
-                ->where('active', true)->whereNull('deleted_at')
-                ->orderBy('first_name')->orderBy('last_name')
-                ->get(['id', 'employee_code', 'first_name', 'last_name'])
-                ->map(fn (object $employee): array => [
-                    'id' => (int) $employee->id,
-                    'name' => trim($employee->first_name.' '.$employee->last_name),
-                    'code' => $employee->employee_code,
-                ])->all(),
-            'locations' => DB::table('inventory_locations as locations')
-                ->join('inventory_warehouses as warehouses', 'warehouses.id', '=', 'locations.warehouse_id')
-                ->where('locations.active', true)->whereNull('locations.deleted_at')
-                ->where('warehouses.active', true)->whereNull('warehouses.deleted_at')
-                ->orderBy('warehouses.name')->orderBy('locations.name')
-                ->get(['locations.id', 'locations.name', 'warehouses.name as warehouse_name'])
-                ->map(fn (object $location): array => [
-                    'id' => (int) $location->id,
-                    'name' => $location->warehouse_name.' / '.$location->name,
-                ])->all(),
-            'today' => now()->toDateString(),
+    public function printInventory(Request $request): \Illuminate\Http\Response
+    {
+        Gate::authorize('inventory.tools.view');
+        $filters = $request->validate([
+            'distribution' => ['nullable', Rule::in(['all', 'personal', 'workshop', 'reserve'])],
+            'availability' => ['nullable', Rule::in(['all', 'available', 'assigned', 'blocked'])],
+            'search' => ['nullable', 'string', 'max:250'],
         ]);
+        $distribution = $filters['distribution'] ?? 'all';
+        $availability = $filters['availability'] ?? 'all';
+        $search = trim((string) ($filters['search'] ?? ''));
+        $tools = array_values(array_filter($this->toolRows(), function ($item) use ($distribution, $availability, $search) {
+            if ($distribution !== 'all' && $item['distribution_type'] !== $distribution) return false;
+            if ($availability === 'available' && !$item['assignable']) return false;
+            if ($availability === 'assigned' && !$item['assignment'] && $item['status'] !== 'assigned') return false;
+            if ($availability === 'blocked' && !in_array($item['status'], ['damaged', 'maintenance'], true)) return false;
+            $haystack = implode(' ', array_filter([$item['code'], $item['name'], $item['brand'], $item['model'], $item['serial_number'], $item['location'], $item['assignment']['employee'] ?? null]));
+            return $search === '' || str_contains(mb_strtolower($haystack), mb_strtolower($search));
+        }));
+        $rows = array_map(function ($item) {
+            $status = match (true) {
+                $item['assignment'] !== null || $item['status'] === 'assigned' => $item['distribution_type'] === 'reserve' ? 'loaned' : 'assigned',
+                !$item['active'] => 'inactive',
+                in_array($item['status'], ['damaged', 'maintenance'], true) => $item['status'],
+                $item['distribution_type'] === 'workshop' => 'workshop',
+                $item['assignable'] => 'available',
+                default => 'blocked',
+            };
+            $assignment = $item['assignment'];
+            return [$item['code'], $item['name'], implode(' / ', array_filter([$item['brand'], $item['model'], $item['serial_number']])), InventoryPrintDocument::label($item['distribution_type']), $item['location'], InventoryPrintDocument::label($status), InventoryPrintDocument::label($item['condition']), $assignment ? $assignment['employee'].($assignment['external'] ? ' (Subcontratista)' : '') : null, $assignment ? InventoryPrintDocument::date($assignment['expected_return_at']) : null];
+        }, $tools);
+        return InventoryPrintDocument::render('Inventario de herramientas', [
+            'Distribución' => InventoryPrintDocument::label($distribution),
+            'Disponibilidad' => match ($availability) {'available' => 'Disponibles para asignar', 'assigned' => 'Asignadas o prestadas', 'blocked' => 'Dañadas o en mantenimiento', default => 'Todo el inventario'},
+            'Búsqueda' => $search ?: 'Todas', 'Herramientas' => count($rows),
+        ], [InventoryPrintDocument::table(['Código', 'Herramienta', 'Marca / modelo / serie', 'Distribución', 'Ubicación', 'Estado', 'Condición', 'Responsable', 'Devolución prevista'], $rows)], ['Responsable de inventario', 'Revisó'], landscape: true);
+    }
+
+    public function printHistory(): \Illuminate\Http\Response
+    {
+        Gate::authorize('inventory.tools.view');
+        $history = $this->historyRows(true);
+        return InventoryPrintDocument::render('Historial de asignaciones y devoluciones', ['Registros' => count($history)], [
+            InventoryPrintDocument::table(['No.', 'Herramienta / distribución', 'Responsable', 'Entrega', 'Prevista', 'Devolución', 'Condiciones', 'Registrado por', 'Observaciones'], array_map(fn ($r) => [
+                $r['id'], $r['tool']."\n".InventoryPrintDocument::label($r['distribution_type']), $r['employee'].($r['external'] ? ' (Subcontratista)' : ''), InventoryPrintDocument::date($r['assigned_at']), InventoryPrintDocument::date($r['expected_return_at']), $r['returned_at'] ? InventoryPrintDocument::date($r['returned_at']) : 'Pendiente', InventoryPrintDocument::label($r['condition_out']).' → '.InventoryPrintDocument::label($r['condition_return']).($r['deteriorated'] ? ' (Deterioro)' : ''), $r['assigned_by'].($r['returned_by'] ? ' / '.$r['returned_by'] : ''), $r['notes'],
+            ], $history)),
+        ], landscape: true);
+    }
+
+    public function printReceipt(int $assignmentId, string $type): \Illuminate\Http\Response
+    {
+        Gate::authorize('inventory.tools.view');
+        abort_unless(in_array($type, ['delivery', 'return'], true), 404);
+        $row = $this->historyRows(true, $assignmentId)[0] ?? null;
+        abort_if(!$row || ($type === 'return' && !$row['returned_at']), 404);
+        $returning = $type === 'return';
+        $meta = [
+            'Documento' => ($returning ? 'DEV-' : 'ENT-').$assignmentId,
+            'Responsable' => $row['employee'], 'Tipo de responsable' => $row['external'] ? 'Subcontratista' : 'Empleado',
+            'Fecha de entrega' => InventoryPrintDocument::date($row['assigned_at']), 'Devolución prevista' => InventoryPrintDocument::date($row['expected_return_at']),
+            'Entregó (registro)' => $row['assigned_by'],
+        ];
+        if ($returning) $meta += ['Fecha de devolución' => InventoryPrintDocument::date($row['returned_at']), 'Recibió (registro)' => $row['returned_by'], 'Deterioro detectado' => $row['deteriorated'] ? 'Sí' : 'No'];
+        $tool = DB::table('inventory_tool_assignments as a')->join('inventory_tools as t', 't.id', '=', 'a.tool_id')->where('a.id', $assignmentId)->first(['t.brand', 't.model', 't.serial_number']);
+        $columns = ['Herramienta', 'Marca / modelo / serie', 'Distribución al entregar', 'Condición de entrega'];
+        $values = [$row['tool'], implode(' / ', array_filter([$tool->brand, $tool->model, $tool->serial_number])), InventoryPrintDocument::label($row['distribution_type']), InventoryPrintDocument::label($row['condition_out'])];
+        if ($returning) { $columns[] = 'Condición de devolución'; $values[] = InventoryPrintDocument::label($row['condition_return']); }
+        $notes = (string) ($row['notes'] ?? '');
+        if (!$returning) $notes = explode('Observación de devolución:', $notes, 2)[0];
+        return InventoryPrintDocument::render($returning ? 'Comprobante de devolución de herramienta' : 'Comprobante de entrega de herramienta', $meta, [
+            InventoryPrintDocument::table($columns, [$values]),
+        ], $returning ? ['Firma de quien devuelve', 'Firma de quien recibe'] : ['Firma de quien entrega', 'Firma del responsable'], trim($notes) ?: null, footer: $returning ? 'La condición de retorno corresponde al registro de devolución.' : 'El responsable se compromete a custodiar y devolver la herramienta; la firma acredita su recepción.');
     }
 
     public function store(Request $request): RedirectResponse
@@ -412,4 +496,5 @@ final class InventoryToolController extends Controller
         };
     }
 }
+
 

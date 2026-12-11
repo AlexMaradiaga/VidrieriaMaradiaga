@@ -167,10 +167,10 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
             ->orderByDesc('m.document_date')
             ->orderByDesc('m.id');
 
-        return $this->page($query, (int) ($filters['page'] ?? 1));
+        return $this->page($query, (int) ($filters['page'] ?? 1), (bool) ($filters['all'] ?? false));
     }
 
-    public function entry(int $movementId, int $page = 1): ?array
+    public function entry(int $movementId, int $page = 1, bool $all = false): ?array
     {
         $header = DB::table('inventory_movements as m')
             ->leftJoin(
@@ -257,7 +257,7 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
         return [
             'header' => $this->row($header),
             'total_cost' => (string) $total->total,
-            'lines' => $this->page($lines, $page),
+            'lines' => $this->page($lines, $page, $all),
         ];
     }
 
@@ -414,7 +414,8 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
             ],
             'rows' => $this->page(
                 $rows,
-                (int) ($filters['page'] ?? 1)
+                (int) ($filters['page'] ?? 1),
+                (bool) ($filters['all'] ?? false)
             ),
         ];
     }
@@ -506,8 +507,14 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
         return (string) $result->total;
     }
 
-    private function page(Builder $query, int $page): array
+    private function page(Builder $query, int $page, bool $all = false): array
     {
+        if ($all) {
+            $data = $query->get()->map(fn (object $row): array => $this->row($row))->all();
+
+            return ['data' => $data, 'current_page' => 1, 'last_page' => 1, 'total' => count($data)];
+        }
+
         $paginator = $query->paginate(20, ['*'], 'page', $page);
 
         return [
@@ -539,3 +546,4 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
         return $data;
     }
 }
+
