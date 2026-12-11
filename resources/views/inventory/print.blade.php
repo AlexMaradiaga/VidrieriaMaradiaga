@@ -12,7 +12,7 @@ body { font-family:Arial, Helvetica, sans-serif; color:#182737; margin:0;backgro
 .toolbar { display:flex;justify-content:flex-end;gap:12px;margin-bottom:20px;align-items:center }
 button { border:0;border-radius:6px;padding:10px 16px;background:#075b54;color:white;font-weight:bold;cursor:pointer }
 .brand { display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:2px solid #075b54 }
-.brand img { width:48px;height:48px;object-fit:contain }
+.brand .logo { display:block;width:48px;height:48px;flex:0 0 48px;print-color-adjust:exact;-webkit-print-color-adjust:exact }
 .brand strong { font-size:20px;color:#075b54 }
 .brand small { display:block;margin-top:3px }
 h1 { font-size:20px;margin:18px 0 8px; }
@@ -41,7 +41,14 @@ h1,h2 { break-after:avoid }
 <body>
 <main class="sheet">
 <div class="toolbar"><span>Selecciona tu impresora o «Guardar como PDF».</span><button type="button" onclick="window.print()">Imprimir / Guardar PDF</button></div>
-<header class="brand"><img src="{{ asset('icons/vidrieria-maradiaga-192.png') }}" alt="Logo"><div><strong>Vidriería Maradiaga</strong><small>Sistema empresarial · Inventario</small></div></header>
+<header class="brand"><svg class="logo" role="img" aria-label="Logo de Vidriería Maradiaga" width="48" height="48" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+    <rect width="512" height="512" rx="112" fill="#0f172a"/>
+    <path d="M105 109h302v294H105z" fill="#34d399"/>
+    <path d="M137 141h104v230H137zm134 0h104v230H271z" fill="#e0f2fe"/>
+    <path d="M241 141h30v230h-30z" fill="#0f172a"/>
+    <path d="M137 241h238v30H137z" fill="#0f172a"/>
+    <circle cx="350" cy="256" r="12" fill="#34d399"/>
+</svg><div><strong>Vidriería Maradiaga</strong><small>Sistema empresarial · Inventario</small></div></header>
 <h1>{{ $title }}</h1>
 <div class="meta">
 <div><span>Generado:</span> {{ now()->timezone('America/Tegucigalpa')->format('d/m/Y H:i') }}</div>
@@ -71,3 +78,4 @@ h1,h2 { break-after:avoid }
 </main>
 </body>
 </html>
+
