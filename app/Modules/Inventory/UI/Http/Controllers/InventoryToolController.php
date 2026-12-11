@@ -31,14 +31,14 @@ final class InventoryToolController extends Controller
                 'warehouses.name as warehouse_name',
             ])->map(function (object $tool): array {
                 $assignment = DB::table('inventory_tool_assignments as assignments')
-                    ->join('employees', 'employees.id', '=', 'assignments.employee_id')
+                    ->leftJoin('employees', 'employees.id', '=', 'assignments.employee_id')
                     ->where('assignments.tool_id', $tool->id)
                     ->whereNull('assignments.returned_at')
                     ->orderByDesc('assignments.id')
                     ->first([
                         'assignments.id', 'assignments.assigned_at',
                         'assignments.expected_return_at', 'assignments.condition_out',
-                        'assignments.notes', 'employees.employee_code',
+                        'assignments.notes', 'assignments.external_borrower', 'employees.employee_code',
                         'employees.first_name', 'employees.last_name',
                     ]);
 
@@ -46,12 +46,14 @@ final class InventoryToolController extends Controller
                     ...((array) $tool),
                     'id' => (int) $tool->id,
                     'active' => (bool) $tool->active,
+                    'assignable' => self::isAssignable($tool) && $assignment === null,
                     'location' => $tool->warehouse_name === null
                         ? null
                         : $tool->warehouse_name.' / '.$tool->location_name,
                     'assignment' => $assignment === null ? null : [
                         'id' => (int) $assignment->id,
-                        'employee' => trim($assignment->first_name.' '.$assignment->last_name),
+                        'employee' => $assignment->external_borrower ?? trim($assignment->first_name.' '.$assignment->last_name),
+                        'external' => $assignment->external_borrower !== null,
                         'employee_code' => $assignment->employee_code,
                         'assigned_at' => (string) $assignment->assigned_at,
                         'expected_return_at' => $assignment->expected_return_at === null
@@ -65,7 +67,7 @@ final class InventoryToolController extends Controller
 
         $history = DB::table('inventory_tool_assignments as assignments')
             ->join('inventory_tools as tools', 'tools.id', '=', 'assignments.tool_id')
-            ->join('employees', 'employees.id', '=', 'assignments.employee_id')
+            ->leftJoin('employees', 'employees.id', '=', 'assignments.employee_id')
             ->join('users as assigners', 'assigners.id', '=', 'assignments.assigned_by')
             ->leftJoin('users as returners', 'returners.id', '=', 'assignments.returned_by')
             ->whereNull('tools.deleted_at')
@@ -75,7 +77,7 @@ final class InventoryToolController extends Controller
                 'assignments.id', 'assignments.assigned_at',
                 'assignments.expected_return_at', 'assignments.returned_at',
                 'assignments.condition_out', 'assignments.condition_return',
-                'assignments.notes', 'tools.code as tool_code',
+                'assignments.notes', 'assignments.external_borrower', 'assignments.distribution_type', 'tools.code as tool_code',
                 'tools.name as tool_name', 'employees.employee_code',
                 'employees.first_name', 'employees.last_name',
                 'assigners.name as assigned_by_name',
@@ -88,9 +90,11 @@ final class InventoryToolController extends Controller
                 return [
                     'id' => (int) $assignment->id,
                     'tool' => $assignment->tool_code.' — '.$assignment->tool_name,
-                    'employee' => $assignment->employee_code.' — '.trim(
+                    'employee' => $assignment->external_borrower ?? ($assignment->employee_code.' — '.trim(
                         $assignment->first_name.' '.$assignment->last_name
-                    ),
+                    )),
+                    'external' => $assignment->external_borrower !== null,
+                    'distribution_type' => $assignment->distribution_type,
                     'assigned_at' => (string) $assignment->assigned_at,
                     'expected_return_at' => $assignment->expected_return_at === null
                         ? null
@@ -141,6 +145,7 @@ final class InventoryToolController extends Controller
         $data = $request->validate([
             'code' => ['required', 'string', 'max:50', 'unique:inventory_tools,code'],
             'name' => ['required', 'string', 'max:180'],
+            'distribution_type' => ['sometimes', 'required', Rule::in(['personal', 'workshop', 'reserve'])],
             'brand' => ['nullable', 'string', 'max:100'],
             'model' => ['nullable', 'string', 'max:100'],
             'serial_number' => ['nullable', 'string', 'max:100'],
@@ -167,7 +172,8 @@ final class InventoryToolController extends Controller
     {
         Gate::authorize('inventory.tools.assign');
         $data = $request->validate([
-            'employee_id' => ['required', 'integer', 'exists:employees,id'],
+            'employee_id' => ['nullable', 'required_without:external_borrower', 'prohibits:external_borrower', 'integer', 'exists:employees,id'],
+            'external_borrower' => ['nullable', 'required_without:employee_id', 'prohibits:employee_id', 'string', 'max:180'],
             'assigned_at' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
             'expected_return_at' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:assigned_at'],
             'condition_out' => ['required', Rule::in(['good', 'fair'])],
@@ -180,16 +186,21 @@ final class InventoryToolController extends Controller
                     ->where('id', $toolId)->whereNull('deleted_at')
                     ->lockForUpdate()->first();
 
-                if ($tool === null || ! $tool->active || $tool->status !== 'available') {
+                if ($tool === null || ! self::isAssignable($tool)) {
                     throw new DomainException('La herramienta no está disponible para asignación.');
                 }
 
-                $employeeIsActive = DB::table('employees')
-                    ->where('id', $data['employee_id'])->where('active', true)
-                    ->whereNull('deleted_at')->exists();
+                $externalBorrower = trim((string) ($data['external_borrower'] ?? ''));
+                $employeeId = $data['employee_id'] ?? null;
 
-                if (! $employeeIsActive) {
-                    throw new DomainException('El empleado seleccionado no está activo.');
+                if ($externalBorrower !== '') {
+                    if ($tool->distribution_type !== 'reserve' || $employeeId !== null) {
+                        throw new DomainException('Solo las herramientas de reserva pueden prestarse a subcontratistas.');
+                    }
+                } elseif ($employeeId === null || ! DB::table('employees')
+                    ->where('id', $employeeId)->where('active', true)
+                    ->whereNull('deleted_at')->exists()) {
+                    throw new DomainException('Selecciona un empleado activo o un subcontratista válido.');
                 }
 
                 $hasOpenAssignment = DB::table('inventory_tool_assignments')
@@ -204,6 +215,9 @@ final class InventoryToolController extends Controller
                 DB::table('inventory_tool_assignments')->insert([
                     ...$data,
                     'tool_id' => $toolId,
+                    'employee_id' => $employeeId,
+                    'external_borrower' => $externalBorrower === '' ? null : $externalBorrower,
+                    'distribution_type' => $tool->distribution_type,
                     'assigned_by' => (int) $request->user()->getAuthIdentifier(),
                     'created_at' => $now,
                     'updated_at' => $now,
@@ -215,7 +229,7 @@ final class InventoryToolController extends Controller
             throw ValidationException::withMessages(['tool' => $exception->getMessage()]);
         }
 
-        return back()->with('success', 'Herramienta asignada al empleado.');
+        return back()->with('success', 'Entrega de herramienta registrada correctamente.');
     }
 
     public function returnTool(Request $request, int $toolId): RedirectResponse
@@ -248,7 +262,7 @@ final class InventoryToolController extends Controller
                     throw new DomainException('La asignación ya fue devuelta o cambió. Actualiza el listado antes de recibir la herramienta.');
                 }
 
-                if ($data['returned_at'] < (string) $assignment->assigned_at) {
+                if ($data['returned_at'] < substr((string) $assignment->assigned_at, 0, 10)) {
                     throw new DomainException('La fecha de devolución no puede ser anterior a la asignación.');
                 }
 
@@ -310,6 +324,7 @@ final class InventoryToolController extends Controller
     {
         Gate::authorize('inventory.tools.manage');
         $data = $request->validate([
+            'distribution_type' => ['sometimes', 'required', Rule::in(['personal', 'workshop', 'reserve'])],
             'condition' => ['required', Rule::in(['good', 'fair', 'damaged', 'maintenance'])],
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
@@ -353,6 +368,7 @@ final class InventoryToolController extends Controller
                     : trim($previousNotes."\n".now()->toDateString().': '.$statusNotes);
 
                 DB::table('inventory_tools')->where('id', $toolId)->update([
+                    'distribution_type' => $data['distribution_type'] ?? $tool->distribution_type,
                     'condition' => $data['condition'],
                     'status' => $status,
                     'notes' => $notes === '' ? null : $notes,
@@ -364,6 +380,14 @@ final class InventoryToolController extends Controller
         }
 
         return back()->with('success', 'Estado de la herramienta actualizado correctamente.');
+    }
+
+    private static function isAssignable(object $tool): bool
+    {
+        return (bool) $tool->active
+            && in_array($tool->distribution_type, ['personal', 'reserve'], true)
+            && $tool->status === 'available'
+            && in_array($tool->condition, ['good', 'fair'], true);
     }
 
     private static function conditionRank(string $condition): int
@@ -388,3 +412,4 @@ final class InventoryToolController extends Controller
         };
     }
 }
+
