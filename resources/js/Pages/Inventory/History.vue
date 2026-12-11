@@ -18,6 +18,7 @@ interface Options {
     suppliers: (Option & {
         code?: string;
         trade_name?: string | null;
+        legal_name?: string | null;
     })[];
 }
 
@@ -178,16 +179,9 @@ watch(
 );
 
 const supplierView = computed(() => props.mode === 'kardex' && props.filters?.view === 'supplier');
-const supplierOptions = computed(() => (props.options?.suppliers ?? []).map((supplier) => {
-    // El campo name proviene de legal_name. Algunos registros tienen «COMERCIAL» como valor genérico.
-    const companyName = [supplier.name, supplier.trade_name]
-        .map((name) => name?.trim())
-        .find((name) => name && name.toUpperCase() !== 'COMERCIAL');
-
-    return { ...supplier, companyName: companyName ?? supplier.code ?? `#${supplier.id}` };
-}));
+const supplierOptions = computed(() => props.options?.suppliers ?? []);
 const supplierName = computed(() =>
-    supplierOptions.value.find((supplier) => supplier.id === props.filters?.supplier_id)?.companyName,
+    supplierOptions.value.find((supplier) => supplier.id === props.filters?.supplier_id)?.name,
 );
 const inventorySearch = ref('');
 const normalizeSearch = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -426,11 +420,11 @@ function changePage(targetPage: number): void {
                         v-model="form.supplier_id"
                         input-id="kardex-supplier"
                         :options="supplierOptions"
-                        option-label="companyName"
+                        option-label="name"
                         option-value="id"
                         :placeholder="t('inventory.kardexSupplier.chooseSupplier')"
                         :filter-placeholder="t('inventory.kardexSupplier.findSupplier')"
-                        :filter-fields="['companyName', 'name', 'code', 'trade_name', 'contact_name']"
+                        :filter-fields="['name', 'legal_name', 'code', 'trade_name', 'contact_name']"
                         filter
                         fluid
                     />
@@ -1335,4 +1329,5 @@ dd {
 .print-heading{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
 .print-link{display:inline-flex;gap:.5rem;align-items:center;border:1px solid var(--p-primary-color);border-radius:.5rem;padding:.65rem .9rem;font-weight:600;text-decoration:none}
 </style>
+
 

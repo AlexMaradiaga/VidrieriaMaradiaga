@@ -149,8 +149,7 @@ final class InventoryHistoryController extends Controller
             ]);
             $supplierId = (int) $data['supplier_id'];
             $locationId = isset($data['location_id']) ? (int) $data['location_id'] : null;
-            $supplier = collect($query->options()['suppliers'])->firstWhere('id', $supplierId);
-            $name = collect([$supplier['name'] ?? null, $supplier['trade_name'] ?? null])->map(fn ($v) => trim((string) $v))->first(fn ($v) => $v !== '' && mb_strtoupper($v) !== 'COMERCIAL') ?: ($supplier['code'] ?? "#$supplierId");
+            $name = $this->optionName($query, 'suppliers', $supplierId);
             $search = trim((string) ($data['inventory_search'] ?? ''));
             $normalize = fn ($v) => mb_strtolower(Str::ascii((string) $v));
             $terms = preg_split('/\s+/u', $normalize($search), -1, PREG_SPLIT_NO_EMPTY);
@@ -340,4 +339,5 @@ final class InventoryHistoryController extends Controller
         return $data;
     }
 }
+
 

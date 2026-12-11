@@ -51,7 +51,8 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
                 ->get(['id', 'legal_name', 'code', 'trade_name', 'contact_name'])
                 ->map(static fn (object $row): array => [
                     'id' => (int) $row->id,
-                    'name' => $row->legal_name,
+                    'name' => self::supplierDisplayName($row->trade_name, $row->legal_name, $row->code, (int) $row->id),
+                    'legal_name' => $row->legal_name,
                     'code' => $row->code,
                     'trade_name' => $row->trade_name,
                     'contact_name' => $row->contact_name,
@@ -157,7 +158,10 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
                 'm.reason',
                 'm.status',
                 'm.posted_at',
-                's.legal_name as supplier',
+                's.id as supplier_identifier',
+                's.trade_name as supplier_trade_name',
+                's.legal_name as supplier_legal_name',
+                's.code as supplier_code',
                 'u.name as creator',
             ])
             ->selectRaw(
@@ -195,7 +199,10 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
                 'm.posted_at',
                 'm.cancelled_at',
                 'm.cancellation_reason',
-                's.legal_name as supplier',
+                's.id as supplier_identifier',
+                's.trade_name as supplier_trade_name',
+                's.legal_name as supplier_legal_name',
+                's.code as supplier_code',
                 'c.name as creator',
                 'p.name as poster',
                 'x.name as canceller',
@@ -527,9 +534,35 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
         ];
     }
 
+    // Usar el mismo nombre en filtros, historial, detalles y reportes.
+    private static function supplierDisplayName(?string $tradeName, ?string $legalName, ?string $code, int $id): string
+    {
+        foreach ([$tradeName, $legalName] as $name) {
+            $name = trim((string) $name);
+            if ($name !== '' && mb_strtoupper($name) !== 'COMERCIAL') {
+                return $name;
+            }
+        }
+
+        $code = trim((string) $code);
+        return $code !== '' ? $code : '#'.$id;
+    }
+
     private function row(object $row): array
     {
         $data = (array) $row;
+
+        if (array_key_exists('supplier_identifier', $data)) {
+            $data['supplier'] = $data['supplier_identifier'] === null
+                ? null
+                : self::supplierDisplayName(
+                    $data['supplier_trade_name'],
+                    $data['supplier_legal_name'],
+                    $data['supplier_code'],
+                    (int) $data['supplier_identifier'],
+                );
+            unset($data['supplier_identifier'], $data['supplier_trade_name'], $data['supplier_legal_name'], $data['supplier_code']);
+        }
 
         foreach ([
             'id',
@@ -546,4 +579,5 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
         return $data;
     }
 }
+
 
