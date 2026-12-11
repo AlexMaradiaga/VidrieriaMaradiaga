@@ -15,7 +15,6 @@ interface ProductRow {
     name: string;
     category_name: string | null;
     unit_symbol: string | null;
-    last_purchase_cost: string;
     sale_price: string;
     active: boolean;
     stock_quantity: string;
@@ -850,11 +849,11 @@ async function performStatusChange(product: ProductRow, targetStatus: boolean): 
                     </label>
 
                     <label>
-                        Existencia total
+                        {{ t('inventory.products.stockFilter') }}
                         <select v-model="stockStatus" :disabled="busy">
-                            <option value="all">Todos los productos</option>
-                            <option value="available">Solo con existencia</option>
-                            <option value="out_of_stock">Sin existencia</option>
+                            <option value="all">{{ t('inventory.products.allStock') }}</option>
+                            <option value="available">{{ t('inventory.products.stockAvailable') }}</option>
+                            <option value="out_of_stock">{{ t('inventory.products.stockEmpty') }}</option>
                         </select>
                     </label>
 
@@ -915,7 +914,6 @@ async function performStatusChange(product: ProductRow, targetStatus: boolean): 
                             <th scope="col">{{t('inventory.products.category')}}</th>
                             <th scope="col">{{t('inventory.products.controlUnit')}}</th>
                             <th scope="col">{{t('inventory.products.totalStock')}}</th>
-                            <th scope="col">Último costo de compra</th>
                             <th scope="col">{{t('inventory.products.salePriceColumn')}}</th>
                             <th scope="col">{{t('common.status')}}</th>
                             <th scope="col">{{t('common.actions')}}</th>
@@ -930,10 +928,6 @@ async function performStatusChange(product: ProductRow, targetStatus: boolean): 
                             <td>{{ product.unit_symbol ?? '—' }}</td>
                             <td class="number">
                                 {{ formatQuantity(product.stock_quantity ?? null) || '—' }}
-                            </td>
-
-                            <td class="number">
-                                {{ formatPrice(product.last_purchase_cost) }}
                             </td>
 
                             <td class="number">
@@ -1196,16 +1190,36 @@ textarea:focus-visible,
 
 .search-bar {
     margin-bottom: 1.5rem;
+    container-type: inline-size;
 }
 
 .filter-grid {
     display: grid;
-    grid-template-columns: minmax(16rem, 2fr) repeat(4, minmax(9rem, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
+    align-items: end;
+}
+
+.filter-grid label {
+    min-width: 0;
+}
+
+@container (min-width: 34rem) {
+    .filter-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@container (min-width: 52rem) {
+    .filter-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
 }
 
 .search-controls {
-    margin-top: 0.5rem;
+    margin-top: 1rem;
+    justify-content: flex-end;
+    flex-wrap: wrap;
 }
 
 .table-scroll {
@@ -1288,10 +1302,6 @@ th {
         grid-template-columns: 1fr;
     }
 
-    .filter-grid {
-        grid-template-columns: 1fr;
-    }
-
     .panel {
         padding: 1rem;
     }
@@ -1301,9 +1311,4 @@ th {
     }
 }
 
-@media (min-width: 641px) and (max-width: 1100px) {
-    .filter-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-}
 </style>
