@@ -55,26 +55,21 @@ final class InventoryToolController extends Controller
 
     private function toolRows(): array
     {
+        $assignments = DB::table('inventory_tool_assignments as assignments')
+            ->leftJoin('employees','employees.id','=','assignments.employee_id')
+            ->whereNull('assignments.returned_at')->whereNull('assignments.closed_at')
+            ->orderByDesc('assignments.id')
+            ->get(['assignments.id','assignments.tool_id','assignments.employee_id','assignments.assigned_at','assignments.expected_return_at','assignments.condition_out','assignments.notes','assignments.external_borrower','employees.employee_code','employees.first_name','employees.last_name'])
+            ->groupBy('tool_id')->map(fn ($rows) => $rows->first());
+        $previous = DB::table('inventory_tool_assignments')->distinct()->pluck('tool_id')->mapWithKeys(fn ($id) => [(int)$id=>true]);
         return DB::table('inventory_tools as tools')
             ->leftJoin('inventory_locations as locations', 'locations.id', '=', 'tools.location_id')
             ->leftJoin('inventory_warehouses as warehouses', 'warehouses.id', '=', 'locations.warehouse_id')
             ->whereNull('tools.deleted_at')
             ->orderBy('tools.name')
-            ->get([
-                'tools.*', 'locations.name as location_name',
-                'warehouses.name as warehouse_name',
-            ])->map(function (object $tool): array {
-                $assignment = DB::table('inventory_tool_assignments as assignments')
-                    ->leftJoin('employees', 'employees.id', '=', 'assignments.employee_id')
-                    ->where('assignments.tool_id', $tool->id)
-                    ->whereNull('assignments.returned_at')->whereNull('assignments.closed_at')
-                    ->orderByDesc('assignments.id')
-                    ->first([
-                        'assignments.id', 'assignments.assigned_at', 'assignments.employee_id',
-                        'assignments.expected_return_at', 'assignments.condition_out',
-                        'assignments.notes', 'assignments.external_borrower', 'employees.employee_code',
-                        'employees.first_name', 'employees.last_name',
-                    ]);
+            ->get(['tools.*','locations.name as location_name','warehouses.name as warehouse_name'])
+            ->map(function (object $tool) use ($assignments,$previous): array {
+                $assignment = $assignments->get($tool->id);
 
                 return [
                     ...((array) $tool),
@@ -82,6 +77,8 @@ final class InventoryToolController extends Controller
                     'active' => (bool) $tool->active,
                     'replacement_required' => (bool) $tool->replacement_required,
                     'assignable' => self::isAssignable($tool) && $assignment === null,
+                    'review_required' => str_contains((string)$tool->notes,'[REVISAR]'),
+                    'initial_eligible' => $tool->active && $tool->distribution_type==='personal' && $tool->source_document!==null && !$previous->has((int)$tool->id),
                     'location' => $tool->warehouse_name === null
                         ? null
                         : $tool->warehouse_name.' / '.$tool->location_name,
@@ -161,7 +158,7 @@ final class InventoryToolController extends Controller
         Gate::authorize('inventory.tools.view');
         $filters = $request->validate([
             'distribution' => ['nullable', Rule::in(['all', 'personal', 'workshop', 'reserve'])],
-            'availability' => ['nullable', Rule::in(['all', 'available', 'assigned', 'blocked', 'lost', 'replacement'])],
+            'availability' => ['nullable', Rule::in(['all', 'available', 'assigned', 'blocked', 'lost', 'replacement', 'review'])],
             'search' => ['nullable', 'string', 'max:250'],
             'group_name' => ['nullable','string','max:120'],
             'category' => ['nullable','string','max:100'],
@@ -174,6 +171,7 @@ final class InventoryToolController extends Controller
             if (!empty($filters['group_name']) && $item['group_name'] !== $filters['group_name']) return false;
             if (!empty($filters['category']) && $item['category'] !== $filters['category']) return false;
             if (!empty($filters['employee_id']) && ($item['assignment']['employee_id'] ?? null) !== (int)$filters['employee_id']) return false;
+            if ($availability === 'review' && !$item['review_required']) return false;
             if ($availability === 'lost' && $item['status'] !== 'lost') return false;
             if ($availability === 'replacement' && !$item['replacement_required']) return false;
             if ($distribution !== 'all' && $item['distribution_type'] !== $distribution) return false;
@@ -197,7 +195,7 @@ final class InventoryToolController extends Controller
         }, $tools);
         return InventoryPrintDocument::render('Inventario de herramientas', [
             'Distribución' => InventoryPrintDocument::label($distribution),
-            'Disponibilidad' => match ($availability) {'available' => 'Disponibles para asignar', 'assigned' => 'Asignadas o prestadas', 'blocked' => 'No disponibles', 'lost' => 'Extraviadas', 'replacement' => 'Por reemplazar', default => 'Todo el inventario'},
+            'Disponibilidad' => match ($availability) {'available' => 'Disponibles para asignar', 'assigned' => 'Asignadas o prestadas', 'blocked' => 'No disponibles', 'lost' => 'Extraviadas', 'replacement' => 'Por reemplazar', 'review' => 'Pendientes de revisión', default => 'Todo el inventario'},
             'Empleado' => empty($filters['employee_id']) ? 'Todos' : (function () use ($filters) { $e=DB::table('employees')->where('id',$filters['employee_id'])->first(['first_name','last_name']); return $e ? trim($e->first_name.' '.$e->last_name) : '—'; })(),
             'Cajón / grupo' => $filters['group_name'] ?? 'Todos', 'Categoría' => $filters['category'] ?? 'Todas', 'Búsqueda' => $search ?: 'Todas', 'Herramientas' => count($rows),
         ], [InventoryPrintDocument::table(['Código', 'Herramienta', 'Cajón / grupo', 'Categoría', 'Marca / modelo / serie', 'Distribución', 'Ubicación', 'Estado', 'Condición', 'Responsable', 'Devolución prevista'], $rows)], ['Responsable de inventario', 'Revisó'], landscape: true);
@@ -565,24 +563,31 @@ final class InventoryToolController extends Controller
             'assigned_at'=>['required','date_format:Y-m-d','before_or_equal:today'],
             'expected_return_at'=>['nullable','date_format:Y-m-d','after_or_equal:assigned_at'],
             'notes'=>['nullable','string','max:1000'],
+            'initial_custody'=>['sometimes','boolean'],
         ]);
         DB::transaction(function () use ($data,$request): void {
             $employee = DB::table('employees')->where('id',$data['employee_id'])->where('active',true)->whereNull('deleted_at')->lockForUpdate()->first();
             if (!$employee) throw ValidationException::withMessages(['employee_id'=>'Selecciona un empleado activo.']);
+            $initial = (bool)($data['initial_custody'] ?? false);
+            if ($initial) Gate::authorize('inventory.tools.manage');
             $ids = array_map('intval',$data['tool_ids']); sort($ids);
             $now=now();
             foreach ($ids as $id) {
                 $tool=DB::table('inventory_tools')->where('id',$id)->whereNull('deleted_at')->lockForUpdate()->first();
-                if (!$tool || !self::isAssignable($tool) || DB::table('inventory_tool_assignments')->where('tool_id',$id)->whereNull('returned_at')->whereNull('closed_at')->exists()) {
+                $history = DB::table('inventory_tool_assignments')->where('tool_id',$id);
+                $eligible = $initial
+                    ? ($tool && $tool->active && $tool->distribution_type==='personal' && $tool->source_document!==null && !$history->exists() && in_array($tool->status,['available','damaged','maintenance','lost'],true))
+                    : ($tool && self::isAssignable($tool) && !$history->whereNull('returned_at')->whereNull('closed_at')->exists());
+                if (!$eligible) {
                     throw ValidationException::withMessages(['tool_ids'=>'Al menos una herramienta no está disponible. No se registró ninguna asignación.']);
                 }
                 DB::table('inventory_tool_assignments')->insert([
                     'tool_id'=>$id,'employee_id'=>$data['employee_id'],'assigned_at'=>$data['assigned_at'],
                     'expected_return_at'=>$data['expected_return_at'] ?? null,'condition_out'=>$tool->condition,
-                    'distribution_type'=>$tool->distribution_type,'notes'=>$data['notes'] ?? null,
+                    'distribution_type'=>$tool->distribution_type,'notes'=>$initial ? mb_substr('Regularización de custodia inicial; no representa nueva entrega. '.($data['notes'] ?? ''),0,1000) : ($data['notes'] ?? null),
                     'assigned_by'=>(int)$request->user()->getAuthIdentifier(),'created_at'=>$now,'updated_at'=>$now,
                 ]);
-                DB::table('inventory_tools')->where('id',$id)->update(['status'=>'assigned','updated_at'=>$now]);
+                DB::table('inventory_tools')->where('id',$id)->update(['status'=>$initial && $tool->status!=='available' ? $tool->status : 'assigned','updated_at'=>$now]);
             }
         },5);
         return back()->with('success','Asignación múltiple registrada.');
@@ -628,6 +633,33 @@ final class InventoryToolController extends Controller
         DB::table('inventory_tool_events')->insert(['tool_id'=>$toolId,'user_id'=>$userId,'event_type'=>$type,'notes'=>$notes,'created_at'=>now()]);
     }
 
+    public function editMetadata(Request $request,int $toolId): RedirectResponse
+    {
+        Gate::authorize('inventory.tools.manage');
+        $data=$request->validate([
+            'name'=>['required','string','max:180'],'brand'=>['nullable','string','max:100'],
+            'model'=>['nullable','string','max:100'],'serial_number'=>['nullable','string','max:100'],
+            'notes'=>['nullable','string','max:1000'],'resolve_review'=>['sometimes','boolean'],
+            'resolution'=>['nullable','required_if:resolve_review,true','string','max:700'],
+        ]);
+        DB::transaction(function () use ($data,$request,$toolId): void {
+            $tool=DB::table('inventory_tools')->where('id',$toolId)->whereNull('deleted_at')->lockForUpdate()->first();
+            abort_if(!$tool,404);
+            $actor=(int)$request->user()->getAuthIdentifier();
+            $notes=$data['notes'] ?? null;
+            if ($data['resolve_review'] ?? false) {
+                if (trim((string)($data['resolution']??''))==='') throw ValidationException::withMessages(['resolution'=>'Describe la verificación realizada.']);
+                $this->event($toolId,$actor,'document_review_resolved',mb_substr('Observación original: '.(string)$tool->notes.' | Resolución: '.$data['resolution'],0,1000));
+                $notes=trim(str_replace('[REVISAR]','',(string)$notes));
+            } elseif (str_contains((string)$tool->notes,'[REVISAR]') && !str_contains((string)$notes,'[REVISAR]')) {
+                $notes=mb_substr('[REVISAR] '.(string)$notes,0,1000);
+            }
+            DB::table('inventory_tools')->where('id',$toolId)->update(['name'=>$data['name'],'brand'=>$data['brand']??null,'model'=>$data['model']??null,'serial_number'=>$data['serial_number']??null,'notes'=>$notes,'updated_at'=>now()]);
+            $this->event($toolId,$actor,'metadata_updated','Datos descriptivos actualizados; custodia y estado conservados.');
+        },5);
+        return back()->with('success','Datos de herramienta actualizados.');
+    }
+
     private static function isAssignable(object $tool): bool
     {
         return (bool) $tool->active
@@ -660,6 +692,7 @@ final class InventoryToolController extends Controller
         };
     }
 }
+
 
 
 

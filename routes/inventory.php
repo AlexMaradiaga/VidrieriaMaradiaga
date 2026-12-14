@@ -85,6 +85,7 @@ Route::middleware(['auth', 'active'])
         Route::post('/tools/batch-register', [InventoryToolController::class, 'batchRegister'])->name('tools.batch-register');
         Route::post('/tools/batch-assign', [InventoryToolController::class, 'batchAssign'])->name('tools.batch-assign');
         Route::post('/tools/{toolId}/loss', [InventoryToolController::class, 'reportLoss'])->whereNumber('toolId')->name('tools.loss');
+        Route::patch('/tools/{toolId}/metadata', [InventoryToolController::class, 'editMetadata'])->whereNumber('toolId')->name('tools.metadata');
         Route::patch('/tools/{toolId}/replacement', [InventoryToolController::class, 'replacement'])->whereNumber('toolId')->name('tools.replacement');
         Route::post('/tools', [InventoryToolController::class, 'store'])->name('tools.store');
         Route::post('/tools/{toolId}/assign', [InventoryToolController::class, 'assign'])
@@ -94,5 +95,6 @@ Route::middleware(['auth', 'active'])
         Route::patch('/tools/{toolId}/status', [InventoryToolController::class, 'updateStatus'])
             ->whereNumber('toolId')->name('tools.status');
     });
+
 
 

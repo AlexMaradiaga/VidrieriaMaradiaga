@@ -13,7 +13,7 @@ interface Option { id: number; name: string }
 interface Employee extends Option { code: string }
 type Distribution = 'personal' | 'workshop' | 'reserve';
 interface Assignment { id: number; employee: string; external: boolean; employee_code: string | null; employee_id: number | null; assigned_at: string; expected_return_at: string | null; condition_out: string; notes: string | null }
-interface Tool { group_name: string | null; category: string | null; replacement_required: boolean; id: number; code: string; name: string; brand: string | null; model: string | null; serial_number: string | null; condition: string; status: string; distribution_type: Distribution; assignable: boolean; location: string | null; active: boolean; assignment: Assignment | null }
+interface Tool { notes:string|null; source_document:string|null; review_required:boolean; initial_eligible:boolean; group_name: string | null; category: string | null; replacement_required: boolean; id: number; code: string; name: string; brand: string | null; model: string | null; serial_number: string | null; condition: string; status: string; distribution_type: Distribution; assignable: boolean; location: string | null; active: boolean; assignment: Assignment | null }
 interface HistoryRow { id: number; tool: string; employee: string; external: boolean; distribution_type: Distribution; assigned_at: string; expected_return_at: string | null; returned_at: string | null; closed_at: string | null; closure_reason: string | null; condition_out: string; condition_return: string | null; deteriorated: boolean; notes: string | null; assigned_by: string; returned_by: string | null }
 
 const props = defineProps<{ tools: Tool[]; employees: Employee[]; locations: Option[]; history: HistoryRow[]; groups: string[]; categories: string[]; events: {id:number;code:string;name:string;event_type:string;notes:string|null;created_at:string;user_name:string}[]; today: string }>();
@@ -51,7 +51,14 @@ function registerBatch(){
     if(batch.distribution_type!=='personal') batch.employee_id=null;
     batch.post('/inventory/tools/batch-register',{preserveScroll:true,onSuccess:()=>{showBatch.value=false;batch.reset();batchText.value='';}});
 }
-const batchAssignment=useForm({tool_ids:[] as number[],employee_id:null as number|null,assigned_at:props.today,expected_return_at:'',notes:''});
+const batchAssignment=useForm({initial_custody:false,tool_ids:[] as number[],employee_id:null as number|null,assigned_at:props.today,expected_return_at:'',notes:''});
+function selectInitial(){selectedIds.value=visibleTools.value.filter(t=>t.initial_eligible).map(t=>t.id);batchAssignment.initial_custody=true;showBatchAssign.value=true;}
+const metadata = useForm({name:'',brand:'',model:'',serial_number:'',notes:'',resolve_review:false,resolution:''});
+const metadataTool=ref<Tool|null>(null);
+const showMetadata=ref(false);
+const reviewCount=computed(()=>props.tools.filter(t=>t.review_required).length);
+function openMetadata(t:Tool){metadata.reset();metadata.clearErrors();metadataTool.value=t;Object.assign(metadata,{name:t.name,brand:t.brand??'',model:t.model??'',serial_number:t.serial_number??'',notes:t.notes??'',resolve_review:false,resolution:''});showMetadata.value=true;}
+function saveMetadata(){if(!metadataTool.value)return;metadata.patch(`/inventory/tools/${metadataTool.value.id}/metadata`,{preserveScroll:true,onSuccess:()=>{showMetadata.value=false;metadata.reset();}});}
 function assignBatch(){batchAssignment.tool_ids=[...selectedIds.value];batchAssignment.post('/inventory/tools/batch-assign',{preserveScroll:true,onSuccess:()=>{showBatchAssign.value=false;selectedIds.value=[];batchAssignment.reset();}});}
 const incident=useForm({notes:'',close_custody:false,required:true});
 const incidentTool=ref<Tool|null>(null);
@@ -72,6 +79,7 @@ const visibleTools = computed(() => props.tools.filter(item => {
     if(groupFilter.value && item.group_name!==groupFilter.value)return false;
     if(categoryFilter.value && item.category!==categoryFilter.value)return false;
     if(employeeFilter.value!=='' && item.assignment?.employee_id!==employeeFilter.value)return false;
+    if(availabilityFilter.value==='review' && !item.review_required)return false;
     if(availabilityFilter.value==='lost' && item.status!=='lost')return false;
     if(availabilityFilter.value==='replacement' && !item.replacement_required)return false;
     if (distributionFilter.value !== 'all' && item.distribution_type !== distributionFilter.value) return false;
@@ -206,6 +214,7 @@ function conditionLabel(condition: string | null): string {
             <article :class="{ danger: blockedTools.length > 0 }"><span>Bloqueadas / extraviadas</span><strong>{{ blockedTools.length }}</strong></article>
         </section>
 
+        <section v-if="reviewCount" class="damage-alert" role="alert"><i class="pi pi-exclamation-triangle"/><div><strong>{{reviewCount}} herramientas pendientes de revisión documental</strong><p>Verifica las observaciones del inventario inicial antes de cerrar la revisión.</p><Button label="Ver pendientes" size="small" severity="danger" @click="availabilityFilter='review'"/></div></section>
         <section v-if="blockedTools.length" class="damage-alert" role="alert">
             <i class="pi pi-exclamation-triangle" />
             <div>
@@ -226,12 +235,12 @@ function conditionLabel(condition: string | null): string {
             <div class="filters">
                 <label>Buscar herramienta<input v-model="search" maxlength="250" placeholder="Código, nombre o responsable" /></label>
                 <label>Distribución<select v-model="distributionFilter"><option value="all">Todas las distribuciones</option><option v-for="group in distributions" :key="group.value" :value="group.value">{{ group.label }}</option></select></label>
-                <label>Disponibilidad<select v-model="availabilityFilter"><option value="all">Todo el inventario</option><option value="available">Disponibles para asignar</option><option value="assigned">Asignadas o prestadas</option><option value="blocked">Bloqueadas / extraviadas</option><option value="lost">Extraviadas</option><option value="replacement">Por reemplazar</option></select></label>
+                <label>Disponibilidad<select v-model="availabilityFilter"><option value="all">Todo el inventario</option><option value="available">Disponibles para asignar</option><option value="assigned">Asignadas o prestadas</option><option value="blocked">Bloqueadas / extraviadas</option><option value="lost">Extraviadas</option><option value="replacement">Por reemplazar</option><option value="review">Pendientes de revisión</option></select></label>
                 <label>Cajón / grupo<select v-model="groupFilter"><option value="">Todos</option><option v-for="g in groups" :key="g">{{g}}</option></select></label>
                 <label>Categoría<select v-model="categoryFilter"><option value="">Todas</option><option v-for="g in categories" :key="g">{{g}}</option></select></label>
                 <label>Empleado<select v-model="employeeFilter"><option value="">Todos</option><option v-for="e in employeeOptions" :key="e.id" :value="e.id">{{e.label}}</option></select></label>
             </div>
-            <div v-if="canAssign" class="row-actions"><Button label="Seleccionar disponibles visibles" size="small" @click="selectedIds=visibleTools.filter(t=>t.assignable).map(t=>t.id)" /><Button :label="'Asignar seleccionadas ('+selectedIds.length+')'" :disabled="!selectedIds.length" @click="showBatchAssign=true" /><Button label="Limpiar selección" severity="secondary" text @click="selectedIds=[]"/></div>
+            <div v-if="canAssign" class="row-actions"><Button label="Seleccionar disponibles visibles" size="small" @click="selectedIds=visibleTools.filter(t=>t.assignable).map(t=>t.id)" /><Button :label="'Asignar seleccionadas ('+selectedIds.length+')'" :disabled="!selectedIds.length" @click="batchAssignment.initial_custody=false;showBatchAssign=true" /><Button v-if="canManage" label="Regularizar custodia inicial (visibles)" severity="warn" size="small" :disabled="!visibleTools.some(t=>t.initial_eligible)" @click="selectInitial"/><Button label="Limpiar selección" severity="secondary" text @click="selectedIds=[]"/></div>
             <p class="filter-count">{{ visibleTools.length }} de {{ tools.length }} herramientas. Las asignadas o prestadas no aparecen en el filtro de disponibles.</p>
             <div class="table"><table><thead><tr><th>Código</th><th>Herramienta</th><th>Distribución</th><th>Ubicación</th><th>Estado</th><th>Responsable / préstamo</th><th>Acciones</th></tr></thead><tbody>
                 <tr v-for="item in visibleTools" :key="item.id">
@@ -239,9 +248,9 @@ function conditionLabel(condition: string | null): string {
                     <td><strong>{{ item.name }}</strong><small>{{ [item.brand, item.model, item.serial_number].filter(Boolean).join(' · ') || 'Sin datos adicionales' }}</small></td>
                     <td>{{ distributionLabel(item.distribution_type) }}<small>{{item.group_name ?? 'Sin cajón'}} / {{item.category ?? 'Sin categoría'}}</small></td>
                     <td>{{ item.location ?? 'Sin ubicación' }}</td>
-                    <td><Tag :severity="severity(displayStatus(item))" :value="statusLabel(displayStatus(item))" /><small>Condición: {{ conditionLabel(item.condition) }}</small><small v-if="item.replacement_required">Reemplazo pendiente</small></td>
+                    <td><Tag :severity="severity(displayStatus(item))" :value="statusLabel(displayStatus(item))" /><small>Condición: {{ conditionLabel(item.condition) }}</small><small v-if="item.replacement_required">Reemplazo pendiente</small><Tag v-if="item.review_required" value="Revisión pendiente" severity="danger"/><small v-if="item.review_required">{{item.notes}}</small></td>
                     <td><template v-if="item.assignment"><strong>{{ item.assignment.employee }}</strong><small v-if="item.assignment.external">Subcontratista</small><small>Desde {{ item.assignment.assigned_at }}<template v-if="item.assignment.expected_return_at"> · Prevista {{ item.assignment.expected_return_at }}</template></small><small>Salió en condición {{ conditionLabel(item.assignment.condition_out) }}</small></template><span v-else>{{ item.distribution_type === 'workshop' ? 'Uso fijo de taller' : 'Sin asignar' }}</span></td>
-                    <td><div class="row-actions">
+                    <td><div class="row-actions"><Button v-if="canManage" :label="item.review_required ? 'Subsanar revisión' : 'Editar datos'" :severity="item.review_required ? 'danger' : 'secondary'" size="small" outlined @click="openMetadata(item)"/>
                         <Button v-if="canAssign && item.assignable" :label="item.distribution_type === 'reserve' ? 'Prestar' : 'Asignar'" icon="pi pi-user-plus" size="small" @click="openAssign(item)" />
                         <a v-if="item.assignment" :href="`/inventory/tools/assignments/${item.assignment.id}/print/delivery`" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Entrega</a>
                         <Button v-if="canAssign && item.assignment" label="Recibir" icon="pi pi-replay" severity="success" size="small" @click="openReturn(item)" />
@@ -315,7 +324,7 @@ function conditionLabel(condition: string | null): string {
                 <div class="actions wide"><Button type="button" label="Cancelar" severity="secondary" text @click="showStatus = false" /><Button type="submit" label="Guardar cambios" icon="pi pi-save" :loading="statusForm.processing" /></div>
             </form>
         </Dialog>
-        <section class="panel"><h2>Incidencias recientes</h2><div class="table"><table><thead><tr><th>Fecha</th><th>Herramienta</th><th>Evento</th><th>Observaciones</th><th>Usuario</th></tr></thead><tbody><tr v-for="e in events" :key="e.id"><td>{{e.created_at}}</td><td>{{e.code}} — {{e.name}}</td><td>{{({initial_inventory:'Carga inicial',loss_reported:'Extravío',loss_closed:'Cierre por extravío',replacement_requested:'Reemplazo solicitado',replacement_resolved:'Reemplazo resuelto',status_updated:'Actualización de estado'} as Record<string,string>)[e.event_type] ?? e.event_type}}</td><td>{{e.notes}}</td><td>{{e.user_name}}</td></tr></tbody></table></div></section>
+        <section class="panel"><h2>Incidencias recientes</h2><div class="table"><table><thead><tr><th>Fecha</th><th>Herramienta</th><th>Evento</th><th>Observaciones</th><th>Usuario</th></tr></thead><tbody><tr v-for="e in events" :key="e.id"><td>{{e.created_at}}</td><td>{{e.code}} — {{e.name}}</td><td>{{({initial_inventory:'Carga inicial',loss_reported:'Extravío',loss_closed:'Cierre por extravío',replacement_requested:'Reemplazo solicitado',replacement_resolved:'Reemplazo resuelto',status_updated:'Actualización de estado',metadata_updated:'Datos actualizados',document_review_resolved:'Revisión documental resuelta'} as Record<string,string>)[e.event_type] ?? e.event_type}}</td><td>{{e.notes}}</td><td>{{e.user_name}}</td></tr></tbody></table></div></section>
         <Dialog v-model:visible="showBatch" modal header="Carga inicial de herramientas" :style="{width:'56rem',maxWidth:'95vw'}">
             <form class="grid" @submit.prevent="registerBatch">
                 <label>Distribución<select v-model="batch.distribution_type"><option v-for="g in distributions" :key="g.value" :value="g.value">{{g.label}}</option></select></label>
@@ -333,7 +342,7 @@ function conditionLabel(condition: string | null): string {
         </Dialog>
         <Dialog v-model:visible="showBatchAssign" modal header="Asignación múltiple" :style="{width:'40rem',maxWidth:'95vw'}">
             <form class="grid" @submit.prevent="assignBatch">
-                <p class="wide">{{selectedIds.length}} herramientas seleccionadas. Solo se registrará si todas están disponibles.</p>
+                <p class="wide">{{selectedIds.length}} herramientas seleccionadas. {{batchAssignment.initial_custody ? 'Regularización de custodia inicial, no una nueva entrega.' : 'Solo se registrará si todas están disponibles.'}}</p>
                 <label class="wide">Empleado *<Select v-model="batchAssignment.employee_id" :options="employeeOptions" option-label="label" option-value="id" filter required/></label>
                 <label>Fecha<input v-model="batchAssignment.assigned_at" type="date" :max="today" required/></label>
                 <label>Devolución prevista<input v-model="batchAssignment.expected_return_at" type="date" :min="batchAssignment.assigned_at"/></label>
@@ -345,6 +354,7 @@ function conditionLabel(condition: string | null): string {
         <Dialog v-model:visible="showIncident" modal :header="incidentKind==='replacement'?'Seguimiento de reemplazo':incident.close_custody?'Cerrar custodia por extravío':'Reportar extravío'" :style="{width:'40rem',maxWidth:'95vw'}">
             <form class="grid" @submit.prevent="saveIncident"><p class="wide">{{incidentTool?.code}} — {{incidentTool?.name}}</p><p v-if="incident.close_custody" class="wide">Este cierre no registra una devolución física; conserva el extravío y su historial.</p><label class="wide">Motivo *<textarea v-model.trim="incident.notes" required maxlength="1000"/></label><ul v-if="Object.keys(incident.errors).length" class="errors wide"><li v-for="(m,k) in incident.errors" :key="k">{{m}}</li></ul><div class="actions wide"><Button type="button" label="Cancelar" text @click="showIncident=false"/><Button type="submit" label="Confirmar" :loading="incident.processing"/></div></form>
         </Dialog>
+        <Dialog v-model:visible="showMetadata" modal header="Editar datos y revisión documental" :style="{width:'48rem',maxWidth:'95vw'}"><form class="grid" @submit.prevent="saveMetadata"><p class="wide">{{metadataTool?.code}}. No cambia la custodia ni el estado físico.</p><label>Nombre *<input v-model.trim="metadata.name" required maxlength="180"/></label><label>Marca<input v-model.trim="metadata.brand" maxlength="100"/></label><label>Modelo<input v-model.trim="metadata.model" maxlength="100"/></label><label>Número de serie<input v-model.trim="metadata.serial_number" maxlength="100"/></label><label class="wide">Notas<textarea v-model.trim="metadata.notes" maxlength="1000"/></label><label v-if="metadataTool?.review_required" class="wide"><span><input v-model="metadata.resolve_review" type="checkbox" style="width:auto"/> Confirmar revisión documental resuelta</span></label><label v-if="metadata.resolve_review" class="wide">Resolución *<textarea v-model.trim="metadata.resolution" required maxlength="700"/></label><ul v-if="Object.keys(metadata.errors).length" class="errors wide"><li v-for="(m,k) in metadata.errors" :key="k">{{m}}</li></ul><div class="actions wide"><Button type="button" label="Cancelar" text @click="showMetadata=false"/><Button type="submit" label="Guardar cambios" :loading="metadata.processing"/></div></form></Dialog>
     </main>
 </template>
 
@@ -359,6 +369,7 @@ function conditionLabel(condition: string | null): string {
 @media(max-width:800px){.distribution-guide,.filters{grid-template-columns:1fr}}
 .print-heading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}.print-link{display:inline-flex;align-items:center;gap:.35rem;padding:.5rem .7rem;border:1px solid var(--p-primary-color);border-radius:.5rem;color:var(--p-primary-color);font-weight:600;text-decoration:none;font-size:.85rem}
 </style>
+
 
 
 
