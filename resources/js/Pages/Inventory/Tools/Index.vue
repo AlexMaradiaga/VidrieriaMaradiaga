@@ -5,6 +5,7 @@ import Button from 'primevue/button';
 import Dialog from 'primevue/dialog';
 import Select from 'primevue/select';
 import Tag from 'primevue/tag';
+import Paginator from 'primevue/paginator';
 import Toast from 'primevue/toast';
 import { useToast } from 'primevue/usetoast';
 import InventoryNav from '../../../Components/Common/InventoryNav.vue';
@@ -52,7 +53,7 @@ function registerBatch(){
     batch.post('/inventory/tools/batch-register',{preserveScroll:true,onSuccess:()=>{showBatch.value=false;batch.reset();batchText.value='';}});
 }
 const batchAssignment=useForm({initial_custody:false,tool_ids:[] as number[],employee_id:null as number|null,assigned_at:props.today,expected_return_at:'',notes:''});
-function selectInitial(){selectedIds.value=visibleTools.value.filter(t=>t.initial_eligible).map(t=>t.id);batchAssignment.initial_custody=true;showBatchAssign.value=true;}
+function selectInitial(){selectedIds.value=scopedTools.value.filter(t=>t.initial_eligible).map(t=>t.id);batchAssignment.initial_custody=true;showBatchAssign.value=true;}
 const metadata = useForm({name:'',brand:'',model:'',serial_number:'',notes:'',resolve_review:false,resolution:''});
 const metadataTool=ref<Tool|null>(null);
 const showMetadata=ref(false);
@@ -90,8 +91,95 @@ const visibleTools = computed(() => props.tools.filter(item => {
     return !term || [item.code, item.name, item.brand, item.model, item.serial_number, item.location, item.assignment?.employee]
         .filter(Boolean).join(' ').toLocaleLowerCase().includes(term);
 }));
+type ViewMode = 'responsible' | 'state' | 'all';
+const section = ref<'inventory' | 'history' | 'events'>('inventory');
+const viewMode = ref<ViewMode>('responsible');
+const selectedGroup = ref<{ key: string; label: string } | null>(null);
+const first = ref(0);
+const rows = ref(10);
+const groupFirst = ref(0);
+const historyFirst = ref(0);
+const eventFirst = ref(0);
+const historyRows = computed(() => props.history.slice(historyFirst.value, historyFirst.value + 10));
+const eventRows = computed(() => props.events.slice(eventFirst.value, eventFirst.value + 10));
+function responsibleGroup(item: Tool): { key: string; label: string } {
+    if (item.assignment?.external) return { key: 'external:' + item.assignment.employee, label: item.assignment.employee + ' (Subcontratista)' };
+    if (item.assignment?.employee_id != null) return { key: 'employee:' + item.assignment.employee_id, label: item.assignment.employee };
+    if (item.distribution_type === 'workshop') return { key: 'workshop', label: 'Taller · Herramientas fijas' };
+    if (item.distribution_type === 'reserve') return { key: 'reserve', label: 'Reserva · Sin préstamo' };
+    return { key: 'unassigned', label: 'Equipo personal sin responsable' };
+}
+function grouping(item: Tool) {
+    return viewMode.value === 'state' ? { key: displayStatus(item), label: statusLabel(displayStatus(item)) } : responsibleGroup(item);
+}
+const groupCards = computed(() => {
+    const result = new Map<string, { key: string; label: string; count: number; blocked: number; review: number; available: number }>();
+    for (const item of visibleTools.value) {
+        const group = grouping(item);
+        const card = result.get(group.key) ?? { ...group, count: 0, blocked: 0, review: 0, available: 0 };
+        card.count++;
+        if (['damaged', 'maintenance', 'lost'].includes(item.status)) card.blocked++;
+        if (item.review_required) card.review++;
+        if (item.assignable) card.available++;
+        result.set(group.key, card);
+    }
+    return [...result.values()].sort((a, b) => a.label.localeCompare(b.label, 'es'));
+});
+const pageGroups = computed(() => groupCards.value.slice(groupFirst.value, groupFirst.value + 12));
+const showTable = computed(() => viewMode.value === 'all' || selectedGroup.value !== null);
+const scopedTools = computed(() => {
+    if (selectedGroup.value && viewMode.value !== 'all') return visibleTools.value.filter(item => grouping(item).key === selectedGroup.value?.key);
+    if (viewMode.value !== 'all') return visibleTools.value;
+    return [...visibleTools.value].sort((a,b) => {
+        const ga = responsibleGroup(a), gb = responsibleGroup(b);
+        return ga.label.localeCompare(gb.label, 'es') || ga.key.localeCompare(gb.key) || a.name.localeCompare(b.name, 'es') || a.code.localeCompare(b.code);
+    });
+});
+function responsibleCount(item: Tool) {
+    return groupCards.value.find(card => card.key === responsibleGroup(item).key)?.count ?? 0;
+}
+const pageTools = computed(() => scopedTools.value.slice(first.value, first.value + rows.value));
+function changeMode(mode: ViewMode) {
+    viewMode.value = mode;
+    selectedGroup.value = null;
+    groupFirst.value = 0;
+}
+function clearFilters() {
+    distributionFilter.value = 'all';
+    availabilityFilter.value = 'all';
+    search.value = '';
+    groupFilter.value = '';
+    categoryFilter.value = '';
+    employeeFilter.value = '';
+}
+function showAlert(filter: string) {
+    section.value = 'inventory';
+    clearFilters();
+    availabilityFilter.value = filter;
+    changeMode('all');
+}
+watch([viewMode, selectedGroup, distributionFilter, availabilityFilter, search, groupFilter, categoryFilter, employeeFilter], () => {
+    first.value = 0;
+    selectedIds.value = [];
+});
+watch([distributionFilter, availabilityFilter, search, groupFilter, categoryFilter, employeeFilter], () => { groupFirst.value = 0; });
+watch(rows, () => { first.value = 0; });
+watch(scopedTools, (items) => {
+    if (first.value >= items.length) first.value = Math.max(0, Math.floor((items.length - 1) / rows.value) * rows.value);
+    const eligible = new Set(items.filter(t => t.assignable || (showBatchAssign.value && batchAssignment.initial_custody && t.initial_eligible)).map(t => t.id));
+    selectedIds.value = selectedIds.value.filter(id => eligible.has(id));
+});
+watch(groupCards, (cards) => { if (groupFirst.value >= cards.length) groupFirst.value = Math.max(0, Math.floor((cards.length - 1) / 12) * 12); });
+watch(() => props.history.length, length => { if (historyFirst.value >= length) historyFirst.value = Math.max(0, Math.floor((length - 1) / 10) * 10); });
+watch(() => props.events.length, length => { if (eventFirst.value >= length) eventFirst.value = Math.max(0, Math.floor((length - 1) / 10) * 10); });
 const printInventoryUrl = computed(() => {
     const params = new URLSearchParams({ distribution: distributionFilter.value, availability: availabilityFilter.value, search: search.value.trim(), group_name:groupFilter.value, category:categoryFilter.value, employee_id:String(employeeFilter.value) });
+    if (selectedGroup.value && viewMode.value !== 'all') {
+        params.set('view_group', viewMode.value);
+        params.set('view_key', selectedGroup.value.key);
+    } else {
+        params.set('view_group', viewMode.value === 'state' ? 'state' : 'responsible');
+    }
     return `/inventory/tools/print?${params.toString()}`;
 });
 const blockedTools = computed(() => props.tools.filter((item) => ['damaged', 'maintenance', 'lost'].includes(item.status)));
@@ -214,18 +302,17 @@ function conditionLabel(condition: string | null): string {
             <article :class="{ danger: blockedTools.length > 0 }"><span>Bloqueadas / extraviadas</span><strong>{{ blockedTools.length }}</strong></article>
         </section>
 
-        <section v-if="reviewCount" class="damage-alert" role="alert"><i class="pi pi-exclamation-triangle"/><div><strong>{{reviewCount}} herramientas pendientes de revisión documental</strong><p>Verifica las observaciones del inventario inicial antes de cerrar la revisión.</p><Button label="Ver pendientes" size="small" severity="danger" @click="availabilityFilter='review'"/></div></section>
-        <section v-if="blockedTools.length" class="damage-alert" role="alert">
-            <i class="pi pi-exclamation-triangle" />
-            <div>
-                <strong>Herramientas bloqueadas</strong>
-                <p>No pueden asignarse nuevamente hasta que un responsable actualice su condición a Buena o Regular.</p>
-                <ul><li v-for="item in blockedTools" :key="item.id">{{ item.code }} — {{ item.name }}: {{ statusLabel(item.status) }}</li></ul>
-            </div>
-        </section>
-
-        <section class="panel">
-            <div class="print-heading"><h2>Inventario de herramientas</h2><a :href="printInventoryUrl" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Imprimir inventario / PDF</a></div>
+        <nav class="section-tabs" aria-label="Secciones de herramientas">
+            <button type="button" :class="{active:section==='inventory'}" :aria-pressed="section==='inventory'" @click="section='inventory'">Inventario</button>
+            <button type="button" :class="{active:section==='history'}" :aria-pressed="section==='history'" @click="section='history'">Historial</button>
+            <button type="button" :class="{active:section==='events'}" :aria-pressed="section==='events'" @click="section='events'">Incidencias</button>
+        </nav>
+        <div v-if="section==='inventory' && (reviewCount || blockedTools.length)" class="compact-alerts">
+            <div v-if="reviewCount" class="damage-alert"><i class="pi pi-exclamation-triangle" aria-hidden="true"/><div><strong>{{reviewCount}} pendientes de revisión documental</strong><p>Verifica las observaciones del inventario inicial.</p><Button label="Ver pendientes" size="small" severity="danger" outlined @click="showAlert('review')"/></div></div>
+            <div v-if="blockedTools.length" class="damage-alert"><i class="pi pi-exclamation-triangle" aria-hidden="true"/><div><strong>{{blockedTools.length}} herramientas bloqueadas</strong><p>Dañadas: {{blockedTools.filter(t=>t.status==='damaged').length}} · Extraviadas: {{blockedTools.filter(t=>t.status==='lost').length}} · Mantenimiento: {{blockedTools.filter(t=>t.status==='maintenance').length}}</p><Button label="Ver bloqueadas" size="small" severity="danger" outlined @click="showAlert('blocked')"/></div></div>
+        </div>
+        <section v-if="section==='inventory'" class="panel">
+            <div class="print-heading"><h2>Inventario de herramientas</h2><a :href="printInventoryUrl" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> {{selectedGroup ? 'Imprimir grupo / PDF' : 'Imprimir resultados / PDF'}}</a></div>
             <div class="distribution-guide">
                 <button v-for="group in distributions" :key="group.value" type="button" :aria-pressed="distributionFilter === group.value" :class="{ chosen: distributionFilter === group.value }" @click="distributionFilter = distributionFilter === group.value ? 'all' : group.value">
                     <strong>{{ group.label }} · {{ tools.filter(item => item.distribution_type === group.value).length }}</strong>
@@ -240,10 +327,34 @@ function conditionLabel(condition: string | null): string {
                 <label>Categoría<select v-model="categoryFilter"><option value="">Todas</option><option v-for="g in categories" :key="g">{{g}}</option></select></label>
                 <label>Empleado<select v-model="employeeFilter"><option value="">Todos</option><option v-for="e in employeeOptions" :key="e.id" :value="e.id">{{e.label}}</option></select></label>
             </div>
-            <div v-if="canAssign" class="row-actions"><Button label="Seleccionar disponibles visibles" size="small" @click="selectedIds=visibleTools.filter(t=>t.assignable).map(t=>t.id)" /><Button :label="'Asignar seleccionadas ('+selectedIds.length+')'" :disabled="!selectedIds.length" @click="batchAssignment.initial_custody=false;showBatchAssign=true" /><Button v-if="canManage" label="Regularizar custodia inicial (visibles)" severity="warn" size="small" :disabled="!visibleTools.some(t=>t.initial_eligible)" @click="selectInitial"/><Button label="Limpiar selección" severity="secondary" text @click="selectedIds=[]"/></div>
-            <p class="filter-count">{{ visibleTools.length }} de {{ tools.length }} herramientas. Las asignadas o prestadas no aparecen en el filtro de disponibles.</p>
+            <div class="view-options">
+                <div class="section-tabs mode-tabs" aria-label="Agrupar herramientas">
+                    <button type="button" :class="{active:viewMode==='responsible'}" :aria-pressed="viewMode==='responsible'" @click="changeMode('responsible')">Por responsable</button>
+                    <button type="button" :class="{active:viewMode==='state'}" :aria-pressed="viewMode==='state'" @click="changeMode('state')">Por estado</button>
+                    <button type="button" :class="{active:viewMode==='all'}" :aria-pressed="viewMode==='all'" @click="changeMode('all')">Listado general</button>
+                </div>
+                <Button label="Limpiar filtros" text severity="secondary" size="small" @click="clearFilters"/>
+            </div>
+            <div v-if="!showTable">
+                <p class="filter-count">{{visibleTools.length}} de {{tools.length}} herramientas en {{groupCards.length}} grupos. Selecciona un grupo para ver su inventario.</p>
+                <div class="responsible-cards">
+                    <button v-for="card in pageGroups" :key="card.key" type="button" class="responsible-card" @click="selectedGroup={key:card.key,label:card.label}">
+                        <div class="card-title"><strong>{{card.label}}</strong><i class="pi pi-chevron-right" aria-hidden="true"/></div>
+                        <div class="card-count">{{card.count}} <small>herramientas</small></div>
+                        <div class="card-badges"><Tag v-if="card.available" :value="card.available+' disponibles'" severity="success"/><Tag v-if="card.blocked" :value="card.blocked+' bloqueadas'" severity="danger"/><Tag v-if="card.review" :value="card.review+' por revisar'" severity="warn"/></div>
+                    </button>
+                </div>
+                <p v-if="!groupCards.length" class="filter-count">No hay herramientas que coincidan con los filtros.</p>
+                <Paginator v-if="groupCards.length>12" v-model:first="groupFirst" :rows="12" :total-records="groupCards.length" template="PrevPageLink PageLinks NextPageLink"/>
+            </div>
+            <template v-else>
+            <div v-if="selectedGroup" class="group-heading"><Button label="Volver a grupos" icon="pi pi-arrow-left" text size="small" @click="selectedGroup=null"/><h3>{{selectedGroup.label}}</h3></div>
+            <div v-if="canAssign" class="row-actions"><Button :label="'Seleccionar disponibles del listado ('+scopedTools.filter(t=>t.assignable).length+')'" size="small" :disabled="!scopedTools.some(t=>t.assignable)" @click="selectedIds=scopedTools.filter(t=>t.assignable).map(t=>t.id)" /><Button :label="'Asignar seleccionadas ('+selectedIds.length+')'" :disabled="!selectedIds.length" @click="batchAssignment.initial_custody=false;showBatchAssign=true" /><Button v-if="canManage" label="Regularizar custodia inicial (listado)" severity="warn" size="small" :disabled="!scopedTools.some(t=>t.initial_eligible)" @click="selectInitial"/><Button label="Limpiar selección" severity="secondary" text @click="selectedIds=[]"/></div>
+            <p class="filter-count">{{scopedTools.length ? first+1 : 0}}–{{Math.min(first+rows,scopedTools.length)}} de {{scopedTools.length}} herramientas del listado ({{tools.length}} en total). Las asignadas o prestadas no aparecen en el filtro de disponibles.</p>
             <div class="table"><table><thead><tr><th>Código</th><th>Herramienta</th><th>Distribución</th><th>Ubicación</th><th>Estado</th><th>Responsable / préstamo</th><th>Acciones</th></tr></thead><tbody>
-                <tr v-for="item in visibleTools" :key="item.id">
+                <template v-for="(item, index) in pageTools" :key="item.id">
+                <tr v-if="viewMode==='all' && (index===0 || responsibleGroup(pageTools[index-1]).key!==responsibleGroup(item).key)" class="group-row"><th colspan="7" scope="rowgroup">{{responsibleGroup(item).label}} · {{responsibleCount(item)}} herramientas</th></tr>
+                <tr>
                     <td><input v-if="canAssign && item.assignable" type="checkbox" v-model="selectedIds" :value="item.id" :aria-label="'Seleccionar '+item.code" style="width:auto;margin-right:6px" />{{ item.code }}</td>
                     <td><strong>{{ item.name }}</strong><small>{{ [item.brand, item.model, item.serial_number].filter(Boolean).join(' · ') || 'Sin datos adicionales' }}</small></td>
                     <td>{{ distributionLabel(item.distribution_type) }}<small>{{item.group_name ?? 'Sin cajón'}} / {{item.category ?? 'Sin categoría'}}</small></td>
@@ -252,7 +363,6 @@ function conditionLabel(condition: string | null): string {
                     <td><template v-if="item.assignment"><strong>{{ item.assignment.employee }}</strong><small v-if="item.assignment.external">Subcontratista</small><small>Desde {{ item.assignment.assigned_at }}<template v-if="item.assignment.expected_return_at"> · Prevista {{ item.assignment.expected_return_at }}</template></small><small>Salió en condición {{ conditionLabel(item.assignment.condition_out) }}</small></template><span v-else>{{ item.distribution_type === 'workshop' ? 'Uso fijo de taller' : 'Sin asignar' }}</span></td>
                     <td><div class="row-actions"><Button v-if="canManage" :label="item.review_required ? 'Subsanar revisión' : 'Editar datos'" :severity="item.review_required ? 'danger' : 'secondary'" size="small" outlined @click="openMetadata(item)"/>
                         <Button v-if="canAssign && item.assignable" :label="item.distribution_type === 'reserve' ? 'Prestar' : 'Asignar'" icon="pi pi-user-plus" size="small" @click="openAssign(item)" />
-                        <a v-if="item.assignment" :href="`/inventory/tools/assignments/${item.assignment.id}/print/delivery`" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Entrega</a>
                         <Button v-if="canAssign && item.assignment" label="Recibir" icon="pi pi-replay" severity="success" size="small" @click="openReturn(item)" />
                         <Button v-if="canManage && item.active && item.status!=='lost'" label="Extravío" severity="danger" size="small" outlined @click="openIncident(item,'loss')" />
                         <Button v-if="canManage && canAssign && item.status==='lost' && item.assignment" label="Cerrar custodia perdida" severity="danger" size="small" outlined @click="openIncident(item,'loss',true)" />
@@ -260,14 +370,17 @@ function conditionLabel(condition: string | null): string {
                         <Button v-if="canManage && item.active && !item.assignment && item.status !== 'assigned'" label="Estado / distribución" icon="pi pi-wrench" severity="secondary" size="small" outlined @click="openStatus(item)" />
                     </div></td>
                 </tr>
-                <tr v-if="!visibleTools.length"><td colspan="7">{{ tools.length ? 'No hay herramientas que coincidan con los filtros.' : 'Todavía no hay herramientas registradas.' }}</td></tr>
+                </template>
+                <tr v-if="!scopedTools.length"><td colspan="7">{{ tools.length ? 'No hay herramientas que coincidan con los filtros.' : 'Todavía no hay herramientas registradas.' }}</td></tr>
             </tbody></table></div>
+            <Paginator v-model:first="first" v-model:rows="rows" :total-records="scopedTools.length" :rows-per-page-options="[10,15,25,50]" template="PrevPageLink PageLinks NextPageLink RowsPerPageDropdown"/>
+            </template>
         </section>
 
-        <section class="panel history-panel">
+        <section v-if="section==='history'" class="panel history-panel">
             <div class="print-heading"><h2>Historial de asignaciones y devoluciones</h2><a href="/inventory/tools/history/print" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Imprimir historial completo</a></div><div><p>Compara la condición de salida con la condición de retorno y conserva quién realizó cada operación.</p></div>
             <div class="table"><table><thead><tr><th>Herramienta</th><th>Responsable</th><th>Asignación</th><th>Devolución</th><th>Condición</th><th>Registrado por</th><th>Comprobantes</th></tr></thead><tbody>
-                <tr v-for="row in history" :key="row.id">
+                <tr v-for="row in historyRows" :key="row.id">
                     <td>{{ row.tool }}<small>{{ distributionLabel(row.distribution_type) }}</small></td><td>{{ row.employee }}<small v-if="row.external">Subcontratista</small></td>
                     <td>{{ row.assigned_at }}<small v-if="row.expected_return_at">Prevista: {{ row.expected_return_at }}</small></td>
                     <td>{{ row.returned_at ?? (row.closed_at ? 'Cerrada por extravío' : 'Pendiente') }}<small v-if="row.closure_reason">{{row.closure_reason}}</small></td>
@@ -277,6 +390,8 @@ function conditionLabel(condition: string | null): string {
                 </tr>
                 <tr v-if="!history.length"><td colspan="7">No hay asignaciones registradas.</td></tr>
             </tbody></table></div>
+            <p class="filter-count">Mostrando los registros más recientes (hasta 100). El PDF incluye el historial completo.</p>
+            <Paginator v-model:first="historyFirst" :rows="10" :total-records="history.length" template="PrevPageLink PageLinks NextPageLink"/>
         </section>
 
         <Dialog v-model:visible="showCreate" modal header="Registrar herramienta" :style="{ width: '52rem', maxWidth: 'calc(100vw - 2rem)' }">
@@ -324,7 +439,7 @@ function conditionLabel(condition: string | null): string {
                 <div class="actions wide"><Button type="button" label="Cancelar" severity="secondary" text @click="showStatus = false" /><Button type="submit" label="Guardar cambios" icon="pi pi-save" :loading="statusForm.processing" /></div>
             </form>
         </Dialog>
-        <section class="panel"><h2>Incidencias recientes</h2><div class="table"><table><thead><tr><th>Fecha</th><th>Herramienta</th><th>Evento</th><th>Observaciones</th><th>Usuario</th></tr></thead><tbody><tr v-for="e in events" :key="e.id"><td>{{e.created_at}}</td><td>{{e.code}} — {{e.name}}</td><td>{{({initial_inventory:'Carga inicial',loss_reported:'Extravío',loss_closed:'Cierre por extravío',replacement_requested:'Reemplazo solicitado',replacement_resolved:'Reemplazo resuelto',status_updated:'Actualización de estado',metadata_updated:'Datos actualizados',document_review_resolved:'Revisión documental resuelta'} as Record<string,string>)[e.event_type] ?? e.event_type}}</td><td>{{e.notes}}</td><td>{{e.user_name}}</td></tr></tbody></table></div></section>
+        <section v-if="section==='events'" class="panel"><h2>Incidencias recientes</h2><div class="table"><table><thead><tr><th>Fecha</th><th>Herramienta</th><th>Evento</th><th>Observaciones</th><th>Usuario</th></tr></thead><tbody><tr v-for="e in eventRows" :key="e.id"><td>{{e.created_at}}</td><td>{{e.code}} — {{e.name}}</td><td>{{({initial_inventory:'Carga inicial',loss_reported:'Extravío',loss_closed:'Cierre por extravío',replacement_requested:'Reemplazo solicitado',replacement_resolved:'Reemplazo resuelto',status_updated:'Actualización de estado',metadata_updated:'Datos actualizados',document_review_resolved:'Revisión documental resuelta'} as Record<string,string>)[e.event_type] ?? e.event_type}}</td><td>{{e.notes}}</td><td>{{e.user_name}}</td></tr><tr v-if="!events.length"><td colspan="5">No hay incidencias registradas.</td></tr></tbody></table></div><p class="filter-count">Últimas {{events.length}} incidencias (hasta 100).</p><Paginator v-model:first="eventFirst" :rows="10" :total-records="events.length" template="PrevPageLink PageLinks NextPageLink"/></section>
         <Dialog v-model:visible="showBatch" modal header="Carga inicial de herramientas" :style="{width:'56rem',maxWidth:'95vw'}">
             <form class="grid" @submit.prevent="registerBatch">
                 <label>Distribución<select v-model="batch.distribution_type"><option v-for="g in distributions" :key="g.value" :value="g.value">{{g.label}}</option></select></label>
@@ -368,7 +483,22 @@ function conditionLabel(condition: string | null): string {
 .filters label{min-width:0}
 @media(max-width:800px){.distribution-guide,.filters{grid-template-columns:1fr}}
 .print-heading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}.print-link{display:inline-flex;align-items:center;gap:.35rem;padding:.5rem .7rem;border:1px solid var(--p-primary-color);border-radius:.5rem;color:var(--p-primary-color);font-weight:600;text-decoration:none;font-size:.85rem}
+
+.section-tabs{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:1rem;border-bottom:1px solid var(--p-content-border-color)}
+.section-tabs button{border:0;border-bottom:3px solid transparent;padding:.65rem .9rem;background:transparent;color:var(--p-text-muted-color);font-weight:650;cursor:pointer}
+.section-tabs button.active{border-bottom-color:var(--p-primary-color);color:var(--p-primary-color)}
+.compact-alerts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin-bottom:1rem}
+.compact-alerts .damage-alert{margin:0;padding:.75rem;align-items:flex-start}.compact-alerts .damage-alert p{font-size:.83rem}.compact-alerts .damage-alert .p-button{margin-top:.3rem}
+.view-options{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap}.mode-tabs{margin:0}
+.responsible-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}
+.responsible-card{display:grid;gap:.6rem;align-content:start;min-width:0;padding:1rem;border:1px solid var(--p-content-border-color);border-radius:.75rem;background:var(--p-content-background);color:var(--p-text-color);text-align:left;cursor:pointer}
+.responsible-card:hover,.responsible-card:focus-visible{border-color:var(--p-primary-color);background:var(--p-content-hover-background)}
+.card-title{display:flex;justify-content:space-between;align-items:center;gap:.5rem;overflow-wrap:anywhere}.card-title i{color:var(--p-primary-color);font-size:.8rem}
+.card-count{font-size:1.5rem;font-weight:700}.card-count small{font-size:.85rem;font-weight:400;color:var(--p-text-muted-color)}.card-badges{display:flex;flex-wrap:wrap;gap:.3rem}.card-badges :deep(.p-tag){font-size:.72rem}
+.group-heading{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;margin:.6rem 0}.group-heading h3{margin:0}.group-row th{background:var(--p-content-hover-background);color:var(--p-text-color);font-weight:700}
+@media(max-width:950px){.responsible-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.compact-alerts,.responsible-cards{grid-template-columns:1fr}}
 </style>
+
 
 
 

@@ -153,6 +153,45 @@ final class InventoryToolController extends Controller
             })->all();
     }
 
+    private function inventoryDisplayStatus(array $item): string
+    {
+        return match (true) {
+            in_array($item['status'], ['lost', 'damaged', 'maintenance'], true) => $item['status'],
+            $item['assignment'] !== null || $item['status'] === 'assigned' => $item['distribution_type'] === 'reserve' ? 'loaned' : 'assigned',
+            !$item['active'] => 'inactive',
+            $item['distribution_type'] === 'workshop' => 'workshop',
+            $item['assignable'] => 'available',
+            default => 'blocked',
+        };
+    }
+
+    private function inventoryResponsibleGroup(array $item): array
+    {
+        $assignment = $item['assignment'];
+        if ($assignment && $assignment['external']) {
+            return ['external:'.$assignment['employee'], $assignment['employee'].' (Subcontratista)'];
+        }
+        if (($assignment['employee_id'] ?? null) !== null) {
+            return ['employee:'.$assignment['employee_id'], $assignment['employee']];
+        }
+
+        return match ($item['distribution_type']) {
+            'workshop' => ['workshop', 'Taller · Herramientas fijas'],
+            'reserve' => ['reserve', 'Reserva · Sin préstamo'],
+            default => ['unassigned', 'Equipo personal sin responsable'],
+        };
+    }
+
+    private function inventoryViewGroup(array $item, string $mode): array
+    {
+        if ($mode === 'state') {
+            $status = $this->inventoryDisplayStatus($item);
+            return [$status, InventoryPrintDocument::label($status)];
+        }
+
+        return $this->inventoryResponsibleGroup($item);
+    }
+
     public function printInventory(Request $request): \Illuminate\Http\Response
     {
         Gate::authorize('inventory.tools.view');
@@ -163,11 +202,16 @@ final class InventoryToolController extends Controller
             'group_name' => ['nullable','string','max:120'],
             'category' => ['nullable','string','max:100'],
             'employee_id' => ['nullable','integer','exists:employees,id'],
+            'view_group' => ['nullable', Rule::in(['responsible', 'state'])],
+            'view_key' => ['nullable', 'string', 'max:250'],
         ]);
         $distribution = $filters['distribution'] ?? 'all';
         $availability = $filters['availability'] ?? 'all';
         $search = trim((string) ($filters['search'] ?? ''));
-        $tools = array_values(array_filter($this->toolRows(), function ($item) use ($distribution, $availability, $search, $filters) {
+        $mode = $filters['view_group'] ?? 'responsible';
+        $groupKey = $filters['view_key'] ?? null;
+        $tools = array_values(array_filter($this->toolRows(), function ($item) use ($distribution, $availability, $search, $filters, $mode, $groupKey) {
+            if ($groupKey !== null && $this->inventoryViewGroup($item, $mode)[0] !== $groupKey) return false;
             if (!empty($filters['group_name']) && $item['group_name'] !== $filters['group_name']) return false;
             if (!empty($filters['category']) && $item['category'] !== $filters['category']) return false;
             if (!empty($filters['employee_id']) && ($item['assignment']['employee_id'] ?? null) !== (int)$filters['employee_id']) return false;
@@ -181,24 +225,34 @@ final class InventoryToolController extends Controller
             $haystack = implode(' ', array_filter([$item['code'], $item['name'], $item['brand'], $item['model'], $item['serial_number'], $item['location'], $item['assignment']['employee'] ?? null]));
             return $search === '' || str_contains(mb_strtolower($haystack), mb_strtolower($search));
         }));
-        $rows = array_map(function ($item) {
-            $status = match (true) {
-                in_array($item['status'], ['lost','damaged','maintenance'], true) => $item['status'],
-                $item['assignment'] !== null || $item['status'] === 'assigned' => $item['distribution_type'] === 'reserve' ? 'loaned' : 'assigned',
-                !$item['active'] => 'inactive',
-                $item['distribution_type'] === 'workshop' => 'workshop',
-                $item['assignable'] => 'available',
-                default => 'blocked',
-            };
+        usort($tools, function ($a, $b) use ($mode) {
+            $ga = $this->inventoryViewGroup($a, $mode);
+            $gb = $this->inventoryViewGroup($b, $mode);
+            return strnatcasecmp($ga[1], $gb[1])
+                ?: strcmp($ga[0], $gb[0])
+                ?: strnatcasecmp($a['name'], $b['name'])
+                ?: strcmp($a['code'], $b['code']);
+        });
+        $groupLabel = $groupKey === null ? 'Todos' : ($tools ? $this->inventoryViewGroup($tools[0], $mode)[1] : 'Sin coincidencias');
+        $columns = ['Código', 'Herramienta', 'Cajón / grupo', 'Categoría', 'Marca / modelo / serie', 'Distribución', 'Ubicación', 'Estado', 'Condición', 'Responsable', 'Devolución prevista'];
+        $groups = [];
+        foreach ($tools as $item) {
+            [$key, $label] = $this->inventoryViewGroup($item, $mode);
+            $groups[$key] ??= ['label' => $label, 'rows' => []];
+            $status = $this->inventoryDisplayStatus($item);
             $assignment = $item['assignment'];
-            return [$item['code'], $item['name'], $item['group_name'], $item['category'], implode(' / ', array_filter([$item['brand'], $item['model'], $item['serial_number']])), InventoryPrintDocument::label($item['distribution_type']), $item['location'], InventoryPrintDocument::label($status), InventoryPrintDocument::label($item['condition']).($item['replacement_required'] ? ' / Reemplazo pendiente' : ''), $assignment ? $assignment['employee'].($assignment['external'] ? ' (Subcontratista)' : '') : null, $assignment ? InventoryPrintDocument::date($assignment['expected_return_at']) : null];
-        }, $tools);
+            $groups[$key]['rows'][] = [$item['code'], $item['name'], $item['group_name'], $item['category'], implode(' / ', array_filter([$item['brand'], $item['model'], $item['serial_number']])), InventoryPrintDocument::label($item['distribution_type']), $item['location'], InventoryPrintDocument::label($status), InventoryPrintDocument::label($item['condition']).($item['replacement_required'] ? ' / Reemplazo pendiente' : ''), $assignment ? $assignment['employee'].($assignment['external'] ? ' (Subcontratista)' : '') : null, $assignment ? InventoryPrintDocument::date($assignment['expected_return_at']) : null];
+        }
+        $sections = array_map(fn ($group) => InventoryPrintDocument::table($columns, $group['rows'], $group['label'].' · '.count($group['rows']).' herramientas'), array_values($groups));
+        if (!$sections) $sections[] = InventoryPrintDocument::table($columns, [], 'Sin coincidencias');
         return InventoryPrintDocument::render('Inventario de herramientas', [
+            'Agrupación' => $mode === 'state' ? 'Por estado' : 'Por responsable',
+            'Grupo consultado' => $groupLabel,
             'Distribución' => InventoryPrintDocument::label($distribution),
             'Disponibilidad' => match ($availability) {'available' => 'Disponibles para asignar', 'assigned' => 'Asignadas o prestadas', 'blocked' => 'No disponibles', 'lost' => 'Extraviadas', 'replacement' => 'Por reemplazar', 'review' => 'Pendientes de revisión', default => 'Todo el inventario'},
             'Empleado' => empty($filters['employee_id']) ? 'Todos' : (function () use ($filters) { $e=DB::table('employees')->where('id',$filters['employee_id'])->first(['first_name','last_name']); return $e ? trim($e->first_name.' '.$e->last_name) : '—'; })(),
-            'Cajón / grupo' => $filters['group_name'] ?? 'Todos', 'Categoría' => $filters['category'] ?? 'Todas', 'Búsqueda' => $search ?: 'Todas', 'Herramientas' => count($rows),
-        ], [InventoryPrintDocument::table(['Código', 'Herramienta', 'Cajón / grupo', 'Categoría', 'Marca / modelo / serie', 'Distribución', 'Ubicación', 'Estado', 'Condición', 'Responsable', 'Devolución prevista'], $rows)], ['Responsable de inventario', 'Revisó'], landscape: true);
+            'Cajón / grupo' => $filters['group_name'] ?? 'Todos', 'Categoría' => $filters['category'] ?? 'Todas', 'Búsqueda' => $search ?: 'Todas', 'Herramientas' => count($tools), 'Grupos' => count($groups),
+        ], $sections, ['Responsable de inventario', 'Revisó'], landscape: true);
     }
 
     public function printHistory(): \Illuminate\Http\Response
@@ -692,6 +746,7 @@ final class InventoryToolController extends Controller
         };
     }
 }
+
 
 
 
