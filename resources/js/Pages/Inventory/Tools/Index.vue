@@ -12,11 +12,11 @@ import InventoryNav from '../../../Components/Common/InventoryNav.vue';
 interface Option { id: number; name: string }
 interface Employee extends Option { code: string }
 type Distribution = 'personal' | 'workshop' | 'reserve';
-interface Assignment { id: number; employee: string; external: boolean; employee_code: string | null; assigned_at: string; expected_return_at: string | null; condition_out: string; notes: string | null }
-interface Tool { id: number; code: string; name: string; brand: string | null; model: string | null; serial_number: string | null; condition: string; status: string; distribution_type: Distribution; assignable: boolean; location: string | null; active: boolean; assignment: Assignment | null }
-interface HistoryRow { id: number; tool: string; employee: string; external: boolean; distribution_type: Distribution; assigned_at: string; expected_return_at: string | null; returned_at: string | null; condition_out: string; condition_return: string | null; deteriorated: boolean; notes: string | null; assigned_by: string; returned_by: string | null }
+interface Assignment { id: number; employee: string; external: boolean; employee_code: string | null; employee_id: number | null; assigned_at: string; expected_return_at: string | null; condition_out: string; notes: string | null }
+interface Tool { group_name: string | null; category: string | null; replacement_required: boolean; id: number; code: string; name: string; brand: string | null; model: string | null; serial_number: string | null; condition: string; status: string; distribution_type: Distribution; assignable: boolean; location: string | null; active: boolean; assignment: Assignment | null }
+interface HistoryRow { id: number; tool: string; employee: string; external: boolean; distribution_type: Distribution; assigned_at: string; expected_return_at: string | null; returned_at: string | null; closed_at: string | null; closure_reason: string | null; condition_out: string; condition_return: string | null; deteriorated: boolean; notes: string | null; assigned_by: string; returned_by: string | null }
 
-const props = defineProps<{ tools: Tool[]; employees: Employee[]; locations: Option[]; history: HistoryRow[]; today: string }>();
+const props = defineProps<{ tools: Tool[]; employees: Employee[]; locations: Option[]; history: HistoryRow[]; groups: string[]; categories: string[]; events: {id:number;code:string;name:string;event_type:string;notes:string|null;created_at:string;user_name:string}[]; today: string }>();
 const page = usePage<{ auth: { permissions: string[] }; flash?: { success?: string; warning?: string; error?: string } }>();
 const toast = useToast();
 
@@ -31,23 +31,62 @@ const distributions = [
 const distributionFilter = ref<Distribution | 'all'>('all');
 const availabilityFilter = ref('all');
 const search = ref('');
+const groupFilter = ref('');
+const categoryFilter = ref('');
+const employeeFilter = ref<number | ''>('');
+const selectedIds = ref<number[]>([]);
+const showBatch = ref(false);
+const showBatchAssign = ref(false);
+const batchText = ref('');
+const batch = useForm({ distribution_type:'personal' as Distribution, group_name:'',category:'',location_id:null as number|null,source_document:'',source_date:'',employee_id:null as number|null,rows:[] as {code:string;name:string;brand:string;condition:string;notes:string;replacement_required:boolean}[] });
+const batchRows = computed(() => batchText.value.split(/\r?\n/).filter(l=>l.trim()).map(l=>{
+    const [code='',name='',brand='',condition='good',notes='',replacement=''] = l.split('\t').map(v=>v.trim());
+    const conditions:Record<string,string> = {bueno:'good',buena:'good',regular:'fair',malo:'damaged',mala:'damaged',dañado:'damaged',dañada:'damaged',extraviado:'lost',extraviada:'lost',mantenimiento:'maintenance'};
+    return {code,name,brand,condition:conditions[condition.toLowerCase()] ?? condition.toLowerCase(),notes,replacement_required:['si','sí','1'].includes(replacement.toLowerCase())};
+}));
+const batchValid = computed(()=>batchRows.value.length>0 && batchRows.value.length<=500 && batchRows.value.every(r=>r.code&&r.name&&['good','fair','damaged','maintenance','lost'].includes(r.condition)) && new Set(batchRows.value.map(r=>r.code.toLowerCase())).size===batchRows.value.length);
+function registerBatch(){
+    if (!batchValid.value || !confirm(`¿Confirmar el registro de ${batchRows.value.length} herramientas? Verifica códigos y custodia.`)) return;
+    batch.rows=batchRows.value;
+    if(batch.distribution_type!=='personal') batch.employee_id=null;
+    batch.post('/inventory/tools/batch-register',{preserveScroll:true,onSuccess:()=>{showBatch.value=false;batch.reset();batchText.value='';}});
+}
+const batchAssignment=useForm({tool_ids:[] as number[],employee_id:null as number|null,assigned_at:props.today,expected_return_at:'',notes:''});
+function assignBatch(){batchAssignment.tool_ids=[...selectedIds.value];batchAssignment.post('/inventory/tools/batch-assign',{preserveScroll:true,onSuccess:()=>{showBatchAssign.value=false;selectedIds.value=[];batchAssignment.reset();}});}
+const incident=useForm({notes:'',close_custody:false,required:true});
+const incidentTool=ref<Tool|null>(null);
+const incidentKind=ref<'loss'|'replacement'>('loss');
+const showIncident=ref(false);
+function openIncident(item:Tool,kind:'loss'|'replacement',close=false){incident.reset();incident.clearErrors();incidentTool.value=item;incidentKind.value=kind;incident.close_custody=close;incident.required=!item.replacement_required;showIncident.value=true;}
+function saveIncident(){
+    if(!incidentTool.value)return;
+    const options={preserveScroll:true,onSuccess:()=>{showIncident.value=false;incident.reset();}};
+    if(incidentKind.value==='loss')incident.post(`/inventory/tools/${incidentTool.value.id}/loss`,options);
+    else incident.patch(`/inventory/tools/${incidentTool.value.id}/replacement`,options);
+}
+
 const availableTools = computed(() => props.tools.filter(item => item.assignable));
 const assignedTools = computed(() => props.tools.filter(item => item.assignment || item.status === 'assigned'));
 const workshopTools = computed(() => props.tools.filter(item => item.distribution_type === 'workshop'));
 const visibleTools = computed(() => props.tools.filter(item => {
+    if(groupFilter.value && item.group_name!==groupFilter.value)return false;
+    if(categoryFilter.value && item.category!==categoryFilter.value)return false;
+    if(employeeFilter.value!=='' && item.assignment?.employee_id!==employeeFilter.value)return false;
+    if(availabilityFilter.value==='lost' && item.status!=='lost')return false;
+    if(availabilityFilter.value==='replacement' && !item.replacement_required)return false;
     if (distributionFilter.value !== 'all' && item.distribution_type !== distributionFilter.value) return false;
     if (availabilityFilter.value === 'available' && !item.assignable) return false;
     if (availabilityFilter.value === 'assigned' && !item.assignment && item.status !== 'assigned') return false;
-    if (availabilityFilter.value === 'blocked' && !['damaged', 'maintenance'].includes(item.status)) return false;
+    if (availabilityFilter.value === 'blocked' && !['damaged', 'maintenance', 'lost'].includes(item.status)) return false;
     const term = search.value.trim().toLocaleLowerCase();
     return !term || [item.code, item.name, item.brand, item.model, item.serial_number, item.location, item.assignment?.employee]
         .filter(Boolean).join(' ').toLocaleLowerCase().includes(term);
 }));
 const printInventoryUrl = computed(() => {
-    const params = new URLSearchParams({ distribution: distributionFilter.value, availability: availabilityFilter.value, search: search.value.trim() });
+    const params = new URLSearchParams({ distribution: distributionFilter.value, availability: availabilityFilter.value, search: search.value.trim(), group_name:groupFilter.value, category:categoryFilter.value, employee_id:String(employeeFilter.value) });
     return `/inventory/tools/print?${params.toString()}`;
 });
-const blockedTools = computed(() => props.tools.filter((item) => ['damaged', 'maintenance'].includes(item.status)));
+const blockedTools = computed(() => props.tools.filter((item) => ['damaged', 'maintenance', 'lost'].includes(item.status)));
 
 const showCreate = ref(false);
 const showAssign = ref(false);
@@ -55,13 +94,13 @@ const showReturn = ref(false);
 const showStatus = ref(false);
 const selected = ref<Tool | null>(null);
 
-const tool = useForm({ code: '', name: '', distribution_type: '' as Distribution | '', brand: '', model: '', serial_number: '', condition: 'good', location_id: '' as number | '', description: '', notes: '' });
+const tool = useForm({group_name:'',category:'',replacement_required:false, code: '', name: '', distribution_type: '' as Distribution | '', brand: '', model: '', serial_number: '', condition: 'good', location_id: '' as number | '', description: '', notes: '' });
 const borrowerType = ref<'employee' | 'external'>('employee');
 const assignment = useForm({ employee_id: null as number | null, external_borrower: '', assigned_at: props.today, expected_return_at: '', condition_out: 'good', notes: '' });
 const returning = useForm({ assignment_id: null as number | null, returned_at: props.today, condition_return: 'good', notes: '' });
-const statusForm = useForm({ condition: 'good', distribution_type: 'personal' as Distribution, notes: '' });
+const statusForm = useForm({group_name:'',category:'',replacement_required:false, condition: 'good', distribution_type: 'personal' as Distribution, notes: '' });
 
-const conditionRank = (condition: string): number => ({ good: 0, fair: 1, maintenance: 2, damaged: 3 })[condition] ?? 0;
+const conditionRank = (condition: string): number => ({ good: 0, fair: 1, maintenance: 2, damaged: 3, lost:4 })[condition] ?? 0;
 const returnDeteriorated = computed(() => {
     const conditionOut = selected.value?.assignment?.condition_out;
     return conditionOut ? conditionRank(returning.condition_return) > conditionRank(conditionOut) : false;
@@ -112,6 +151,7 @@ function openStatus(item: Tool): void {
     selected.value = item;
     statusForm.reset();
     statusForm.condition = item.condition;
+    statusForm.group_name=item.group_name??'';statusForm.category=item.category??'';statusForm.replacement_required=item.replacement_required;
     statusForm.distribution_type = item.distribution_type;
     showStatus.value = true;
 }
@@ -123,9 +163,10 @@ function distributionLabel(value: Distribution): string {
     return distributions.find(item => item.value === value)?.label ?? value;
 }
 function displayStatus(item: Tool): string {
+    if (['damaged','maintenance','lost'].includes(item.status))return item.status;
     if (item.assignment || item.status === 'assigned') return item.distribution_type === 'reserve' ? 'loaned' : 'assigned';
     if (!item.active) return 'inactive';
-    if (['damaged', 'maintenance'].includes(item.status)) return item.status;
+    if (['damaged', 'maintenance', 'lost'].includes(item.status)) return item.status;
     if (item.distribution_type === 'workshop') return 'workshop';
     return item.assignable ? 'available' : 'blocked';
 }
@@ -136,7 +177,7 @@ function severity(status: string): 'success' | 'info' | 'warn' | 'danger' {
     return 'danger';
 }
 function statusLabel(status: string): string {
-    return ({ available: 'Disponible', assigned: 'Asignada', loaned: 'Prestada', maintenance: 'Mantenimiento', damaged: 'Dañada', workshop: 'Fija en taller', inactive: 'Inactiva', blocked: 'No disponible' } as Record<string, string>)[status] ?? status;
+    return ({ available: 'Disponible', assigned: 'Asignada', loaned: 'Prestada', maintenance: 'Mantenimiento', damaged: 'Dañada', lost:'Extraviada', workshop: 'Fija en taller', inactive: 'Inactiva', blocked: 'No disponible' } as Record<string, string>)[status] ?? status;
 }
 function conditionLabel(condition: string | null): string {
     if (!condition) return 'Pendiente';
@@ -154,7 +195,7 @@ function conditionLabel(condition: string | null): string {
                 <h1>Control y asignación de herramientas</h1>
                 <p>Organiza el equipo personal, las herramientas fijas del taller y las de reserva. Controla las entregas, préstamos y devoluciones.</p>
             </div>
-            <Button v-if="canManage" label="Nueva herramienta" icon="pi pi-plus" @click="showCreate = true" />
+            <div class="row-actions"><Button v-if="canManage" label="Nueva herramienta" icon="pi pi-plus" @click="showCreate = true" /><Button v-if="canManage" label="Carga inicial por lote" icon="pi pi-upload" @click="showBatch=true" /></div>
         </header>
 
         <section class="summary">
@@ -162,7 +203,7 @@ function conditionLabel(condition: string | null): string {
             <article><span>Asignadas o prestadas</span><strong>{{ assignedTools.length }}</strong></article>
             <article><span>Disponibles para asignar</span><strong>{{ availableTools.length }}</strong></article>
             <article><span>Fijas de taller</span><strong>{{ workshopTools.length }}</strong></article>
-            <article :class="{ danger: blockedTools.length > 0 }"><span>Dañadas o en mantenimiento</span><strong>{{ blockedTools.length }}</strong></article>
+            <article :class="{ danger: blockedTools.length > 0 }"><span>Bloqueadas / extraviadas</span><strong>{{ blockedTools.length }}</strong></article>
         </section>
 
         <section v-if="blockedTools.length" class="damage-alert" role="alert">
@@ -185,21 +226,28 @@ function conditionLabel(condition: string | null): string {
             <div class="filters">
                 <label>Buscar herramienta<input v-model="search" maxlength="250" placeholder="Código, nombre o responsable" /></label>
                 <label>Distribución<select v-model="distributionFilter"><option value="all">Todas las distribuciones</option><option v-for="group in distributions" :key="group.value" :value="group.value">{{ group.label }}</option></select></label>
-                <label>Disponibilidad<select v-model="availabilityFilter"><option value="all">Todo el inventario</option><option value="available">Disponibles para asignar</option><option value="assigned">Asignadas o prestadas</option><option value="blocked">Dañadas o en mantenimiento</option></select></label>
+                <label>Disponibilidad<select v-model="availabilityFilter"><option value="all">Todo el inventario</option><option value="available">Disponibles para asignar</option><option value="assigned">Asignadas o prestadas</option><option value="blocked">Bloqueadas / extraviadas</option><option value="lost">Extraviadas</option><option value="replacement">Por reemplazar</option></select></label>
+                <label>Cajón / grupo<select v-model="groupFilter"><option value="">Todos</option><option v-for="g in groups" :key="g">{{g}}</option></select></label>
+                <label>Categoría<select v-model="categoryFilter"><option value="">Todas</option><option v-for="g in categories" :key="g">{{g}}</option></select></label>
+                <label>Empleado<select v-model="employeeFilter"><option value="">Todos</option><option v-for="e in employeeOptions" :key="e.id" :value="e.id">{{e.label}}</option></select></label>
             </div>
+            <div v-if="canAssign" class="row-actions"><Button label="Seleccionar disponibles visibles" size="small" @click="selectedIds=visibleTools.filter(t=>t.assignable).map(t=>t.id)" /><Button :label="'Asignar seleccionadas ('+selectedIds.length+')'" :disabled="!selectedIds.length" @click="showBatchAssign=true" /><Button label="Limpiar selección" severity="secondary" text @click="selectedIds=[]"/></div>
             <p class="filter-count">{{ visibleTools.length }} de {{ tools.length }} herramientas. Las asignadas o prestadas no aparecen en el filtro de disponibles.</p>
             <div class="table"><table><thead><tr><th>Código</th><th>Herramienta</th><th>Distribución</th><th>Ubicación</th><th>Estado</th><th>Responsable / préstamo</th><th>Acciones</th></tr></thead><tbody>
                 <tr v-for="item in visibleTools" :key="item.id">
-                    <td>{{ item.code }}</td>
+                    <td><input v-if="canAssign && item.assignable" type="checkbox" v-model="selectedIds" :value="item.id" :aria-label="'Seleccionar '+item.code" style="width:auto;margin-right:6px" />{{ item.code }}</td>
                     <td><strong>{{ item.name }}</strong><small>{{ [item.brand, item.model, item.serial_number].filter(Boolean).join(' · ') || 'Sin datos adicionales' }}</small></td>
-                    <td>{{ distributionLabel(item.distribution_type) }}</td>
+                    <td>{{ distributionLabel(item.distribution_type) }}<small>{{item.group_name ?? 'Sin cajón'}} / {{item.category ?? 'Sin categoría'}}</small></td>
                     <td>{{ item.location ?? 'Sin ubicación' }}</td>
-                    <td><Tag :severity="severity(displayStatus(item))" :value="statusLabel(displayStatus(item))" /><small>Condición: {{ conditionLabel(item.condition) }}</small></td>
+                    <td><Tag :severity="severity(displayStatus(item))" :value="statusLabel(displayStatus(item))" /><small>Condición: {{ conditionLabel(item.condition) }}</small><small v-if="item.replacement_required">Reemplazo pendiente</small></td>
                     <td><template v-if="item.assignment"><strong>{{ item.assignment.employee }}</strong><small v-if="item.assignment.external">Subcontratista</small><small>Desde {{ item.assignment.assigned_at }}<template v-if="item.assignment.expected_return_at"> · Prevista {{ item.assignment.expected_return_at }}</template></small><small>Salió en condición {{ conditionLabel(item.assignment.condition_out) }}</small></template><span v-else>{{ item.distribution_type === 'workshop' ? 'Uso fijo de taller' : 'Sin asignar' }}</span></td>
                     <td><div class="row-actions">
                         <Button v-if="canAssign && item.assignable" :label="item.distribution_type === 'reserve' ? 'Prestar' : 'Asignar'" icon="pi pi-user-plus" size="small" @click="openAssign(item)" />
                         <a v-if="item.assignment" :href="`/inventory/tools/assignments/${item.assignment.id}/print/delivery`" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Entrega</a>
                         <Button v-if="canAssign && item.assignment" label="Recibir" icon="pi pi-replay" severity="success" size="small" @click="openReturn(item)" />
+                        <Button v-if="canManage && item.active && item.status!=='lost'" label="Extravío" severity="danger" size="small" outlined @click="openIncident(item,'loss')" />
+                        <Button v-if="canManage && canAssign && item.status==='lost' && item.assignment" label="Cerrar custodia perdida" severity="danger" size="small" outlined @click="openIncident(item,'loss',true)" />
+                        <Button v-if="canManage" :label="item.replacement_required?'Resolver reemplazo':'Solicitar reemplazo'" severity="secondary" size="small" outlined @click="openIncident(item,'replacement')" />
                         <Button v-if="canManage && item.active && !item.assignment && item.status !== 'assigned'" label="Estado / distribución" icon="pi pi-wrench" severity="secondary" size="small" outlined @click="openStatus(item)" />
                     </div></td>
                 </tr>
@@ -213,7 +261,7 @@ function conditionLabel(condition: string | null): string {
                 <tr v-for="row in history" :key="row.id">
                     <td>{{ row.tool }}<small>{{ distributionLabel(row.distribution_type) }}</small></td><td>{{ row.employee }}<small v-if="row.external">Subcontratista</small></td>
                     <td>{{ row.assigned_at }}<small v-if="row.expected_return_at">Prevista: {{ row.expected_return_at }}</small></td>
-                    <td>{{ row.returned_at ?? 'Pendiente' }}</td>
+                    <td>{{ row.returned_at ?? (row.closed_at ? 'Cerrada por extravío' : 'Pendiente') }}<small v-if="row.closure_reason">{{row.closure_reason}}</small></td>
                     <td><span>{{ conditionLabel(row.condition_out) }} → {{ conditionLabel(row.condition_return) }}</span><Tag v-if="row.deteriorated" value="Deterioro detectado" severity="danger" /><small v-if="row.notes">{{ row.notes }}</small></td>
                     <td>Entregó: {{ row.assigned_by }}<small v-if="row.returned_by">Recibió: {{ row.returned_by }}</small></td>
                     <td><div class="row-actions"><a :href="`/inventory/tools/assignments/${row.id}/print/delivery`" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Entrega</a><a v-if="row.returned_at" :href="`/inventory/tools/assignments/${row.id}/print/return`" target="_blank" rel="noopener" class="print-link"><i class="pi pi-print" aria-hidden="true"/> Devolución</a></div></td>
@@ -228,7 +276,7 @@ function conditionLabel(condition: string | null): string {
                 <label>Marca<input v-model.trim="tool.brand" maxlength="100" /></label><label>Modelo<input v-model.trim="tool.model" maxlength="100" /></label>
                 <label>Número de serie<input v-model.trim="tool.serial_number" maxlength="100" /></label><label>Condición *<select v-model="tool.condition"><option value="good">Buena</option><option value="fair">Regular</option><option value="maintenance">Mantenimiento</option><option value="damaged">Dañada</option></select></label>
                 <label class="wide">Distribución *<select v-model="tool.distribution_type" required><option value="" disabled>Selecciona una distribución</option><option v-for="group in distributions" :key="group.value" :value="group.value">{{ group.label }}</option></select></label>
-                <label class="wide">Ubicación<Select v-model="tool.location_id" :options="locations" option-label="name" option-value="id" filter show-clear placeholder="Selecciona una ubicación" /></label>
+                <label>Cajón / grupo<input v-model.trim="tool.group_name" maxlength="120" /></label><label>Categoría<input v-model.trim="tool.category" maxlength="100" /></label><label class="wide">Ubicación<Select v-model="tool.location_id" :options="locations" option-label="name" option-value="id" filter show-clear placeholder="Selecciona una ubicación" /></label>
                 <label class="wide">Descripción<textarea v-model.trim="tool.description" maxlength="1000" /></label><label class="wide">Notas<textarea v-model.trim="tool.notes" maxlength="1000" /></label>
                 <ul v-if="Object.keys(tool.errors).length" class="errors wide"><li v-for="(message, key) in tool.errors" :key="key">{{ message }}</li></ul>
                 <div class="actions wide"><Button type="button" label="Cancelar" severity="secondary" text @click="showCreate = false" /><Button type="submit" label="Guardar herramienta" icon="pi pi-save" :loading="tool.processing" /></div>
@@ -261,11 +309,41 @@ function conditionLabel(condition: string | null): string {
         <Dialog v-model:visible="showStatus" modal :header="`Actualizar estado y distribución de ${selected?.name ?? ''}`" :style="{ width: '40rem', maxWidth: 'calc(100vw - 2rem)' }">
             <form class="grid" @submit.prevent="updateStatus">
                 <label class="wide">Distribución *<select v-model="statusForm.distribution_type" required><option v-for="group in distributions" :key="group.value" :value="group.value">{{ group.label }}</option></select></label>
-                <label class="wide">Condición actual *<select v-model="statusForm.condition"><option value="good">Buena</option><option value="fair">Regular</option><option value="maintenance">En mantenimiento — bloqueada</option><option value="damaged">Dañada — bloqueada</option></select></label>
-                <label class="wide">Observación<textarea v-model.trim="statusForm.notes" maxlength="1000" placeholder="Ejemplo: reparada y probada por mantenimiento" /></label>
+                <label class="wide">Condición actual *<select v-model="statusForm.condition"><option value="good">Buena</option><option value="fair">Regular</option><option value="maintenance">En mantenimiento — bloqueada</option><option value="damaged">Dañada — bloqueada</option><option value="lost">Extraviada — bloqueada</option></select></label>
+                <label>Cajón / grupo<input v-model.trim="statusForm.group_name" maxlength="120" /></label><label>Categoría<input v-model.trim="statusForm.category" maxlength="100" /></label><label class="wide">Observación<textarea v-model.trim="statusForm.notes" maxlength="1000" placeholder="Ejemplo: reparada y probada por mantenimiento" /></label>
                 <ul v-if="Object.keys(statusForm.errors).length" class="errors wide"><li v-for="(message, key) in statusForm.errors" :key="key">{{ message }}</li></ul>
                 <div class="actions wide"><Button type="button" label="Cancelar" severity="secondary" text @click="showStatus = false" /><Button type="submit" label="Guardar cambios" icon="pi pi-save" :loading="statusForm.processing" /></div>
             </form>
+        </Dialog>
+        <section class="panel"><h2>Incidencias recientes</h2><div class="table"><table><thead><tr><th>Fecha</th><th>Herramienta</th><th>Evento</th><th>Observaciones</th><th>Usuario</th></tr></thead><tbody><tr v-for="e in events" :key="e.id"><td>{{e.created_at}}</td><td>{{e.code}} — {{e.name}}</td><td>{{({initial_inventory:'Carga inicial',loss_reported:'Extravío',loss_closed:'Cierre por extravío',replacement_requested:'Reemplazo solicitado',replacement_resolved:'Reemplazo resuelto',status_updated:'Actualización de estado'} as Record<string,string>)[e.event_type] ?? e.event_type}}</td><td>{{e.notes}}</td><td>{{e.user_name}}</td></tr></tbody></table></div></section>
+        <Dialog v-model:visible="showBatch" modal header="Carga inicial de herramientas" :style="{width:'56rem',maxWidth:'95vw'}">
+            <form class="grid" @submit.prevent="registerBatch">
+                <label>Distribución<select v-model="batch.distribution_type"><option v-for="g in distributions" :key="g.value" :value="g.value">{{g.label}}</option></select></label>
+                <label>Cajón / grupo *<input v-model.trim="batch.group_name" required maxlength="120"/></label>
+                <label>Categoría<input v-model.trim="batch.category" maxlength="100"/></label>
+                <label>Ubicación<Select v-model="batch.location_id" :options="locations" option-label="name" option-value="id" show-clear filter/></label>
+                <label>Documento de origen *<input v-model.trim="batch.source_document" required maxlength="200"/></label>
+                <label>Fecha del inventario original<input v-model="batch.source_date" type="date" :max="today"/></label>
+                <label v-if="batch.distribution_type==='personal' && canAssign" class="wide">Custodia inicial (opcional, solo si está confirmada)<Select v-model="batch.employee_id" :options="employeeOptions" option-label="label" option-value="id" show-clear filter/></label>
+                <label class="wide">Pega filas de Excel, una unidad por fila, sin encabezados: Código, Nombre, Marca, Estado (bueno/regular/dañado/extraviado/mantenimiento), Notas, Reemplazar (sí/no). Separar columnas con tabulaciones.<textarea v-model="batchText" rows="8" placeholder="Pega las filas aquí"/></label>
+                <div class="wide table"><p>{{batchRows.length}} unidades. {{batchValid ? 'Vista previa válida' : 'Revisa códigos únicos, nombres y estados.'}}</p><table><thead><tr><th>Código</th><th>Nombre</th><th>Marca</th><th>Estado</th></tr></thead><tbody><tr v-for="(r,i) in batchRows" :key="i"><td>{{r.code}}</td><td>{{r.name}}</td><td>{{r.brand}}</td><td>{{conditionLabel(r.condition)}}</td></tr></tbody></table></div>
+                <ul v-if="Object.keys(batch.errors).length" class="errors wide"><li v-for="(m,k) in batch.errors" :key="k">{{m}}</li></ul>
+                <div class="actions wide"><Button type="button" label="Cancelar" text @click="showBatch=false"/><Button type="submit" label="Confirmar carga" :disabled="!batchValid" :loading="batch.processing"/></div>
+            </form>
+        </Dialog>
+        <Dialog v-model:visible="showBatchAssign" modal header="Asignación múltiple" :style="{width:'40rem',maxWidth:'95vw'}">
+            <form class="grid" @submit.prevent="assignBatch">
+                <p class="wide">{{selectedIds.length}} herramientas seleccionadas. Solo se registrará si todas están disponibles.</p>
+                <label class="wide">Empleado *<Select v-model="batchAssignment.employee_id" :options="employeeOptions" option-label="label" option-value="id" filter required/></label>
+                <label>Fecha<input v-model="batchAssignment.assigned_at" type="date" :max="today" required/></label>
+                <label>Devolución prevista<input v-model="batchAssignment.expected_return_at" type="date" :min="batchAssignment.assigned_at"/></label>
+                <label class="wide">Notas<textarea v-model.trim="batchAssignment.notes" maxlength="1000"/></label>
+                <ul v-if="Object.keys(batchAssignment.errors).length" class="errors wide"><li v-for="(m,k) in batchAssignment.errors" :key="k">{{m}}</li></ul>
+                <div class="actions wide"><Button type="button" label="Cancelar" text @click="showBatchAssign=false"/><Button type="submit" label="Confirmar asignación" :disabled="!batchAssignment.employee_id || !selectedIds.length" :loading="batchAssignment.processing"/></div>
+            </form>
+        </Dialog>
+        <Dialog v-model:visible="showIncident" modal :header="incidentKind==='replacement'?'Seguimiento de reemplazo':incident.close_custody?'Cerrar custodia por extravío':'Reportar extravío'" :style="{width:'40rem',maxWidth:'95vw'}">
+            <form class="grid" @submit.prevent="saveIncident"><p class="wide">{{incidentTool?.code}} — {{incidentTool?.name}}</p><p v-if="incident.close_custody" class="wide">Este cierre no registra una devolución física; conserva el extravío y su historial.</p><label class="wide">Motivo *<textarea v-model.trim="incident.notes" required maxlength="1000"/></label><ul v-if="Object.keys(incident.errors).length" class="errors wide"><li v-for="(m,k) in incident.errors" :key="k">{{m}}</li></ul><div class="actions wide"><Button type="button" label="Cancelar" text @click="showIncident=false"/><Button type="submit" label="Confirmar" :loading="incident.processing"/></div></form>
         </Dialog>
     </main>
 </template>
@@ -281,5 +359,6 @@ function conditionLabel(condition: string | null): string {
 @media(max-width:800px){.distribution-guide,.filters{grid-template-columns:1fr}}
 .print-heading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}.print-link{display:inline-flex;align-items:center;gap:.35rem;padding:.5rem .7rem;border:1px solid var(--p-primary-color);border-radius:.5rem;color:var(--p-primary-color);font-weight:600;text-decoration:none;font-size:.85rem}
 </style>
+
 
 

@@ -82,6 +82,10 @@ Route::middleware(['auth', 'active'])
         Route::get('/cut-calculator', [InventoryOperationsController::class, 'cutCalculator'])->name('cuts.index');
 
         Route::get('/tools', [InventoryToolController::class, 'index'])->name('tools.index');
+        Route::post('/tools/batch-register', [InventoryToolController::class, 'batchRegister'])->name('tools.batch-register');
+        Route::post('/tools/batch-assign', [InventoryToolController::class, 'batchAssign'])->name('tools.batch-assign');
+        Route::post('/tools/{toolId}/loss', [InventoryToolController::class, 'reportLoss'])->whereNumber('toolId')->name('tools.loss');
+        Route::patch('/tools/{toolId}/replacement', [InventoryToolController::class, 'replacement'])->whereNumber('toolId')->name('tools.replacement');
         Route::post('/tools', [InventoryToolController::class, 'store'])->name('tools.store');
         Route::post('/tools/{toolId}/assign', [InventoryToolController::class, 'assign'])
             ->whereNumber('toolId')->name('tools.assign');
@@ -90,4 +94,5 @@ Route::middleware(['auth', 'active'])
         Route::patch('/tools/{toolId}/status', [InventoryToolController::class, 'updateStatus'])
             ->whereNumber('toolId')->name('tools.status');
     });
+
 

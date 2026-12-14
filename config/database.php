@@ -110,11 +110,8 @@ return [
             'charset' => env('DB_CHARSET', 'utf8'),
             'prefix' => '',
             'prefix_indexes' => true,
-            'encrypt' => env('DB_ENCRYPT', 'no'),
-            'trust_server_certificate' => env(
-                'DB_TRUST_SERVER_CERTIFICATE',
-                'yes'
-            ),
+            'encrypt' => env('DB_REQUIRE_SECURE_TRANSPORT', false) ? 'yes' : env('DB_ENCRYPT', 'no'),
+            'trust_server_certificate' => env('DB_REQUIRE_SECURE_TRANSPORT', false) ? 'no' : env('DB_TRUST_SERVER_CERTIFICATE', 'yes'),
         ],
 
     ],
@@ -185,3 +182,4 @@ return [
     ],
 
 ];
+

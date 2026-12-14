@@ -40,9 +40,10 @@ final class InventoryPrintDocument
             'waste' => 'Merma', 'adjustment' => 'Ajuste', 'transfer' => 'Traslado',
             'draft' => 'Borrador', 'posted' => 'Confirmado', 'cancelled' => 'Anulado',
             'inbound' => 'Entrada', 'outbound' => 'Salida', 'good' => 'Buena', 'fair' => 'Regular',
-            'maintenance' => 'Mantenimiento', 'damaged' => 'Dañada', 'available' => 'Disponible',
+            'maintenance' => 'Mantenimiento', 'damaged' => 'Dañada', 'lost' => 'Extraviada', 'available' => 'Disponible',
             'assigned' => 'Asignada', 'loaned' => 'Prestada', 'inactive' => 'Inactiva', 'blocked' => 'No disponible',
             'personal' => 'Equipo personal', 'workshop' => 'Fija de taller', 'reserve' => 'Reserva', 'all' => 'Todas',
         ][$value ?? ''] ?? ($value ?? '—');
     }
 }
+

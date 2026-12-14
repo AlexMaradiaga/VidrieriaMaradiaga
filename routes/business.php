@@ -17,6 +17,9 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::put('/users/{userId}', [AccessManagementController::class, 'updateUser'])->whereNumber('userId')->name('users.update');
         Route::post('/roles', [AccessManagementController::class, 'storeRole'])->name('roles.store');
         Route::put('/roles/{roleId}', [AccessManagementController::class, 'updateRole'])->whereNumber('roleId')->name('roles.update');
+        Route::delete('/users/{userId}', [AccessManagementController::class, 'archiveUser'])->whereNumber('userId')->name('users.archive');
+        Route::put('/employees/{employeeId}', [AccessManagementController::class, 'updateEmployee'])->whereNumber('employeeId')->name('employees.update');
+        Route::delete('/employees/{employeeId}', [AccessManagementController::class, 'archiveEmployee'])->whereNumber('employeeId')->name('employees.archive');
         Route::post('/employees', [AccessManagementController::class, 'storeEmployee'])->name('employees.store');
         Route::patch('/employees/{employeeId}/active', [AccessManagementController::class, 'toggleEmployee'])->whereNumber('employeeId')->name('employees.active');
     });
@@ -59,3 +62,4 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::post('/loans/{loanId}/payments', [OperationalAccountingController::class, 'payLoan'])->whereNumber('loanId')->name('loans.payments.store');
     });
 });
+

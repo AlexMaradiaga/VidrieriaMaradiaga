@@ -3,6 +3,7 @@
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SetLocale;
+use App\Http\Middleware\SecureTransportHeaders;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -30,6 +31,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'active' => EnsureUserIsActive::class,
         ]);
         $middleware->web(append: [
+            SecureTransportHeaders::class,
             SetLocale::class,
             HandleInertiaRequests::class,
         ]);
@@ -38,3 +40,4 @@ return Application::configure(basePath: dirname(__DIR__))
         //
     })
     ->create();
+
