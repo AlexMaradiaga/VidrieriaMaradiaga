@@ -74,6 +74,7 @@ final class InventoryToolController extends Controller
                 return [
                     ...((array) $tool),
                     'id' => (int) $tool->id,
+                    'location_id' => $tool->location_id === null ? null : (int) $tool->location_id,
                     'active' => (bool) $tool->active,
                     'replacement_required' => (bool) $tool->replacement_required,
                     'assignable' => self::isAssignable($tool) && $assignment === null,
@@ -693,6 +694,7 @@ final class InventoryToolController extends Controller
         $data=$request->validate([
             'name'=>['required','string','max:180'],'brand'=>['nullable','string','max:100'],
             'model'=>['nullable','string','max:100'],'serial_number'=>['nullable','string','max:100'],
+            'location_id'=>['sometimes','nullable','integer'],
             'notes'=>['nullable','string','max:1000'],'resolve_review'=>['sometimes','boolean'],
             'resolution'=>['nullable','required_if:resolve_review,true','string','max:700'],
         ]);
@@ -700,6 +702,29 @@ final class InventoryToolController extends Controller
             $tool=DB::table('inventory_tools')->where('id',$toolId)->whereNull('deleted_at')->lockForUpdate()->first();
             abort_if(!$tool,404);
             $actor=(int)$request->user()->getAuthIdentifier();
+            $changes = [];
+            $eventNotes = 'Datos descriptivos actualizados; custodia y estado conservados.';
+            if (array_key_exists('location_id', $data)) {
+                $before = $tool->location_id === null ? null : (int) $tool->location_id;
+                $after = $data['location_id'] === null ? null : (int) $data['location_id'];
+                if ($before !== $after) {
+                    $locations = DB::table('inventory_locations as locations')
+                        ->join('inventory_warehouses as warehouses', 'warehouses.id', '=', 'locations.warehouse_id');
+                    $newLocation = $after === null ? null : (clone $locations)
+                        ->where('locations.id', $after)->where('locations.active', true)->whereNull('locations.deleted_at')
+                        ->where('warehouses.active', true)->whereNull('warehouses.deleted_at')
+                        ->first(['locations.name', 'warehouses.name as warehouse_name']);
+                    if ($after !== null && $newLocation === null) {
+                        throw ValidationException::withMessages(['location_id' => 'Selecciona una ubicación activa del inventario.']);
+                    }
+                    $oldLocation = $before === null ? null : (clone $locations)->where('locations.id', $before)
+                        ->first(['locations.name', 'warehouses.name as warehouse_name']);
+                    $oldLabel = $oldLocation ? $oldLocation->warehouse_name.' / '.$oldLocation->name : 'Sin ubicación';
+                    $newLabel = $newLocation ? $newLocation->warehouse_name.' / '.$newLocation->name : 'Sin ubicación';
+                    $changes['location_id'] = $after;
+                    $eventNotes .= ' Ubicación: '.$oldLabel.' → '.$newLabel.'.';
+                }
+            }
             $notes=$data['notes'] ?? null;
             if ($data['resolve_review'] ?? false) {
                 if (trim((string)($data['resolution']??''))==='') throw ValidationException::withMessages(['resolution'=>'Describe la verificación realizada.']);
@@ -708,8 +733,8 @@ final class InventoryToolController extends Controller
             } elseif (str_contains((string)$tool->notes,'[REVISAR]') && !str_contains((string)$notes,'[REVISAR]')) {
                 $notes=mb_substr('[REVISAR] '.(string)$notes,0,1000);
             }
-            DB::table('inventory_tools')->where('id',$toolId)->update(['name'=>$data['name'],'brand'=>$data['brand']??null,'model'=>$data['model']??null,'serial_number'=>$data['serial_number']??null,'notes'=>$notes,'updated_at'=>now()]);
-            $this->event($toolId,$actor,'metadata_updated','Datos descriptivos actualizados; custodia y estado conservados.');
+            DB::table('inventory_tools')->where('id',$toolId)->update([...$changes,'name'=>$data['name'],'brand'=>$data['brand']??null,'model'=>$data['model']??null,'serial_number'=>$data['serial_number']??null,'notes'=>$notes,'updated_at'=>now()]);
+            $this->event($toolId,$actor,'metadata_updated',$eventNotes);
         },5);
         return back()->with('success','Datos de herramienta actualizados.');
     }
