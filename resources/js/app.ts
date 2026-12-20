@@ -18,6 +18,7 @@ import ErpLayout from "./Layouts/ErpLayout.vue";
 import { i18n } from "./i18n";
 import { initializeAppSettings } from "./Composables/useAppSettings";
 import { registerSW } from "virtual:pwa-register";
+import { installPrivateResponses } from "./privateResponses";
 
 type PageModule = { default: DefineComponent };
 
@@ -35,7 +36,8 @@ registerSW({
     },
 });
 
-createInertiaApp({
+void installPrivateResponses().then((page) => createInertiaApp({
+    page,
     resolve: async (name) => {
         const page = await resolvePageComponent<PageModule>(
             `./Pages/${name}.vue`,
@@ -67,4 +69,10 @@ createInertiaApp({
             .use(ConfirmationService)
             .mount(el);
     },
+})).catch((error: unknown) => {
+    const root = document.getElementById("app");
+    if (root) {
+        root.textContent = "No se pudo cargar la aplicación. Recargá la página.";
+    }
+    console.error(error);
 });

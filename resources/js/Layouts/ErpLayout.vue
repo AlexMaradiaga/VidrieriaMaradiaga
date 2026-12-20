@@ -31,7 +31,7 @@ const refresh = (): void => {
     });
 };
 
-const logout = (): void => logoutForm.post("/logout");
+const logout = (): void => logoutForm.post("/s");
 </script>
 
 <template>

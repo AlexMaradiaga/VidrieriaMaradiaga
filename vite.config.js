@@ -1,7 +1,41 @@
+import { createRequire } from 'node:module';
 import { defineConfig } from 'vite';
 import laravel from 'laravel-vite-plugin';
 import vue from '@vitejs/plugin-vue';
 import { VitePWA } from 'vite-plugin-pwa';
+
+function obfuscateFrontend() {
+    if (process.env.VIDRIERIA_OBFUSCATE_FRONTEND !== '1') return undefined;
+
+    const require = createRequire(new URL('./tools/frontend-obfuscation/package.json', import.meta.url));
+    const obfuscator = require('javascript-obfuscator');
+
+    return {
+        name: 'vidrieria-frontend-obfuscation',
+        apply: 'build',
+        enforce: 'post',
+        renderChunk(code, chunk) {
+            const includesApplicationCode = Object.keys(chunk.modules).some(
+                (id) => id.replaceAll('\\', '/').includes('/resources/js/'),
+            );
+            if (!includesApplicationCode) return null;
+
+            return {
+                code: obfuscator.obfuscate(code, {
+                    compact: true,
+                    target: 'browser-no-eval',
+                    identifierNamesGenerator: 'hexadecimal',
+                    ignoreImports: true,
+                    stringArrayEncoding: ['base64'],
+                    stringArrayThreshold: 1,
+                    stringArrayCallsTransform: false,
+                    seed: 2026,
+                }).getObfuscatedCode(),
+                map: null,
+            };
+        },
+    };
+}
 
 export default defineConfig({
     build: {
@@ -32,6 +66,7 @@ export default defineConfig({
             refresh: true,
         }),
         vue(),
+        obfuscateFrontend(),
         VitePWA({
             registerType: 'autoUpdate',
             includeAssets: [

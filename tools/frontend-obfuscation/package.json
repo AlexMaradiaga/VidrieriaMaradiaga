@@ -1,0 +1,7 @@
+{
+  "name": "vidrieria-frontend-obfuscation",
+  "private": true,
+  "dependencies": {
+    "javascript-obfuscator": "4.1.1"
+  }
+}

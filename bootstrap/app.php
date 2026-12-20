@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\EncryptPrivateResponse;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SetLocale;
@@ -16,6 +17,11 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $optiplexProxy = env('VIDRIERIA_TRUSTED_PROXY');
+        if (filter_var($optiplexProxy, FILTER_VALIDATE_IP) !== false) {
+            $middleware->trustProxies(at: $optiplexProxy, headers: Request::HEADER_X_FORWARDED_PROTO);
+        }
+
         // Render terminates TLS before forwarding HTTP to Apache.
         // Only trust all proxy addresses when deployed behind Render's edge.
         if (filter_var($_ENV['RENDER'] ?? $_SERVER['RENDER'] ?? getenv('RENDER'), FILTER_VALIDATE_BOOLEAN)) {
@@ -33,6 +39,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->web(append: [
             SecureTransportHeaders::class,
             SetLocale::class,
+            EncryptPrivateResponse::class,
             HandleInertiaRequests::class,
         ]);
     })

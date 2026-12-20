@@ -18,9 +18,11 @@ mkdir -p \
 chown -R www-data:www-data storage bootstrap/cache
 
 php artisan optimize:clear
-php artisan migrate --force
-php artisan db:seed --class=AccessRolesSeeder --force
-php artisan permission:cache-reset
+if [ "${VIDRIERIA_RUN_DB_SETUP:-1}" = "1" ]; then
+    php artisan migrate --force
+    php artisan db:seed --class=AccessRolesSeeder --force
+    php artisan permission:cache-reset
+fi
 php artisan config:cache
 php artisan route:cache
 php artisan view:cache

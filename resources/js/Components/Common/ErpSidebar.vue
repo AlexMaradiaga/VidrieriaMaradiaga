@@ -331,8 +331,7 @@ const itemIsActive = (item: NavItem, module: NavModule): boolean => {
                 page.props.auth?.user?.name?.charAt(0).toUpperCase() || "U"
             }}</span>
             <div>
-                <strong>{{ page.props.auth?.user?.name }}</strong
-                ><small>{{ page.props.auth?.user?.email }}</small>
+                <strong>{{ page.props.auth?.user?.name }}</strong>
             </div>
         </div>
     </aside>

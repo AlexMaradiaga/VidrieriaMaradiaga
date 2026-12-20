@@ -9,7 +9,11 @@ COPY resources ./resources
 COPY public ./public
 COPY vite.config.js tsconfig.json ./
 
-RUN npm run typecheck && npm run build
+ARG VIDRIERIA_OBFUSCATE_FRONTEND=0
+COPY tools/frontend-obfuscation/package*.json ./tools/frontend-obfuscation/
+RUN if [ "$VIDRIERIA_OBFUSCATE_FRONTEND" = "1" ]; then npm --prefix tools/frontend-obfuscation ci --no-audit --no-fund; fi \
+    && npm run typecheck \
+    && npm run build
 
 
 FROM composer:2.8 AS backend
