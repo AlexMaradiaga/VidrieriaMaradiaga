@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3';
+import Dialog from 'primevue/dialog';
 import InventoryNav from '../../Components/Common/InventoryNav.vue';
 
 interface Account { id: number; code: string; name: string; type: string; active: boolean; accepts_entries: boolean; parent_id: number | null }
@@ -26,7 +27,7 @@ const page = usePage<{flash?: {success?: string}}>();
 const types: Record<string, string> = { asset: 'Activo', liability: 'Pasivo', equity: 'Patrimonio', revenue: 'Ingreso', expense: 'Gasto' };
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Tegucigalpa', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const editing = ref<Account | null>(null);
-const accountPanel = ref<HTMLFormElement | null>(null);
+const showAccountForm = ref(false);
 const showInactiveAccounts = ref(false);
 const account = useForm({ code: '', name: '', type: 'asset', parent_id: '' as number | '', accepts_entries: true });
 const state = useForm({ active: true });
@@ -39,10 +40,11 @@ const reversal = useForm({ entry_date: today, reason: '' });
 const reversing = ref<Entry | null>(null);
 const reversalPanel = ref<HTMLFormElement | null>(null);
 
-function cancelEdit() {
+function newAccount() {
     editing.value = null;
     account.reset();
     account.clearErrors();
+    showAccountForm.value = true;
 }
 
 function editAccount(item: Account) {
@@ -53,11 +55,11 @@ function editAccount(item: Account) {
     account.type = item.type;
     account.parent_id = item.parent_id ?? '';
     account.accepts_entries = Boolean(item.accepts_entries);
-    accountPanel.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    showAccountForm.value = true;
 }
 
 function saveAccount() {
-    const options = { preserveScroll: true, onSuccess: cancelEdit };
+    const options = { preserveScroll: true, onSuccess: () => { showAccountForm.value = false; } };
     if (editing.value) {
         account.put(`/accounting/accounts/${editing.value.id}`, options);
     } else {
@@ -100,8 +102,12 @@ const filter = (event: Event) => {
 };
 </script>
 <template><Head title="Contabilidad"/><main class="page"><InventoryNav/><h1>Contabilidad empresarial</h1><p>Plan de cuentas, períodos, diario, estados financieros y comprobación de partida doble.</p><p v-if="page.props.flash?.success" class="success" role="status">{{ page.props.flash.success }}</p><section class="statement-cards"><article><small>Débitos / créditos</small><strong>{{Number(statements.debits).toFixed(2)}} / {{Number(statements.credits).toFixed(2)}}</strong><span :class="Number(statements.difference)===0?'ok':'bad'">{{Number(statements.difference)===0?'Libro cuadrado':'Diferencia '+statements.difference}}</span></article><article><small>Ingresos del período</small><strong>{{Number(statements.revenue).toFixed(2)}}</strong><span>Ventas e ingresos contabilizados</span></article><article><small>Gastos y costos</small><strong>{{Number(statements.expenses).toFixed(2)}}</strong><span>Incluye costo de ventas y gastos</span></article><article><small>Resultado</small><strong>{{Number(statements.profit).toFixed(2)}}</strong><span :class="Number(statements.profit)>=0?'ok':'bad'">{{Number(statements.profit)>=0?'Utilidad':'Pérdida'}}</span></article></section><div class="columns">
-<form v-if="canManageAccounts" ref="accountPanel" class="card form" @submit.prevent="saveAccount">
-    <h2 class="full">{{ editing ? 'Editar cuenta contable' : 'Nueva cuenta' }}</h2>
+<Dialog v-if="canManageAccounts" v-model:visible="showAccountForm" modal
+    :header="editing ? 'Editar cuenta contable' : 'Nueva cuenta contable'"
+    :style="{ width: '34rem', maxWidth: 'calc(100vw - 2rem)' }"
+    :closable="!account.processing" :close-on-escape="!account.processing">
+<form class="account-form" @submit.prevent="saveAccount">
+    <p v-if="editing" class="full">{{ editing.code }} — {{ editing.name }}</p>
     <label>Código<input v-model="account.code" maxlength="30" required></label>
     <label>Nombre<input v-model="account.name" maxlength="150" required></label>
     <label>Tipo<select v-model="account.type"><option v-for="(label, value) in types" :key="value" :value="value">{{ label }}</option></select></label>
@@ -115,10 +121,13 @@ const filter = (event: Event) => {
     <p v-if="Object.values(account.errors)[0]" class="error full" role="alert">{{ Object.values(account.errors)[0] }}</p>
     <div class="actions full">
         <button :disabled="account.processing">{{ editing ? 'Guardar cambios' : 'Guardar cuenta' }}</button>
-        <button v-if="editing" type="button" class="secondary" @click="cancelEdit">Cancelar</button>
+        <button type="button" class="secondary" :disabled="account.processing" @click="showAccountForm = false">Cancelar</button>
     </div>
 </form>
-<form v-if="canManagePeriods" class="card form" @submit.prevent="savePeriod"><h2>Nuevo período</h2><label>Año<input v-model.number="period.year" type="number" required></label><label>Mes<input v-model.number="period.month" type="number" min="1" max="12" required></label><label>Desde<input v-model="period.starts_on" type="date" required></label><label>Hasta<input v-model="period.ends_on" type="date" required></label><button>Abrir período</button><p v-if="Object.values(period.errors)[0]" class="error" role="alert">{{Object.values(period.errors)[0]}}</p></form></div><section class="card table"><h2>Plan de cuentas</h2>
+</Dialog>
+<form v-if="canManagePeriods" class="card form" @submit.prevent="savePeriod"><h2>Nuevo período</h2><label>Año<input v-model.number="period.year" type="number" required></label><label>Mes<input v-model.number="period.month" type="number" min="1" max="12" required></label><label>Desde<input v-model="period.starts_on" type="date" required></label><label>Hasta<input v-model="period.ends_on" type="date" required></label><button>Abrir período</button><p v-if="Object.values(period.errors)[0]" class="error" role="alert">{{Object.values(period.errors)[0]}}</p></form></div><section class="card table"><div class="section-header"><h2>Plan de cuentas</h2>
+    <button v-if="canManageAccounts" type="button" @click="newAccount">Nueva cuenta</button>
+</div>
 <label class="check"><input v-model="showInactiveAccounts" type="checkbox">Mostrar cuentas inactivas</label>
 <p v-if="Object.values(state.errors)[0]" class="error" role="alert">{{ Object.values(state.errors)[0] }}</p>
 <table>
@@ -163,4 +172,4 @@ const filter = (event: Event) => {
     </table>
 </div>
 </section></main></template>
-<style scoped>.page{max-width:1500px;margin:auto;padding:2rem}.statement-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:1rem;margin:1rem 0}.statement-cards article{display:grid;gap:.35rem;padding:1rem;border:1px solid var(--p-content-border-color);border-radius:.8rem;background:var(--p-content-background)}.statement-cards strong{font-size:1.25rem}.statement-cards small,.statement-cards span{color:var(--p-text-muted-color)}.statement-cards .ok{color:#16a34a}.statement-cards .bad{color:#dc2626}.columns{display:grid;grid-template-columns:1fr 1fr;gap:1rem}.card{padding:1.5rem;border:1px solid var(--p-content-border-color);border-radius:1rem;margin:1rem 0;background:var(--p-content-background)}.form,.header,.filters{display:flex;gap:1rem;flex-wrap:wrap}.line{display:grid;grid-template-columns:2fr 2fr 1fr 1fr;gap:.7rem;margin:.7rem 0}label{display:grid;gap:.3rem;font-weight:600}.check{display:flex;align-items:center}input,select{padding:.7rem;border:1px solid var(--p-content-border-color);border-radius:.5rem;background:transparent;color:inherit}button{padding:.65rem .9rem;border:0;border-radius:.5rem;background:var(--p-primary-color);color:var(--p-primary-contrast-color);font-weight:700}.secondary{background:transparent;color:inherit;border:1px solid var(--p-content-border-color)}.danger{background:#ef4444}.table{overflow:auto}table{width:100%;border-collapse:collapse}td,th{padding:.7rem;border-bottom:1px solid var(--p-content-border-color);text-align:left}.error{color:#ef4444}@media(max-width:1000px){.statement-cards{grid-template-columns:repeat(2,1fr)}}@media(max-width:850px){.columns,.statement-cards{grid-template-columns:1fr}.line{grid-template-columns:1fr 1fr}.page{padding:1rem}}.actions{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}.full{width:100%}.reversal{display:grid;gap:.65rem;padding:1rem;border:1px solid var(--p-content-border-color);border-radius:.5rem;margin-bottom:1rem}.success{padding:.75rem;background:#dcfce7;color:#166534}</style>
+<style scoped>.page{max-width:1500px;margin:auto;padding:2rem}.statement-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:1rem;margin:1rem 0}.statement-cards article{display:grid;gap:.35rem;padding:1rem;border:1px solid var(--p-content-border-color);border-radius:.8rem;background:var(--p-content-background)}.statement-cards strong{font-size:1.25rem}.statement-cards small,.statement-cards span{color:var(--p-text-muted-color)}.statement-cards .ok{color:#16a34a}.statement-cards .bad{color:#dc2626}.columns{display:grid;grid-template-columns:1fr 1fr;gap:1rem}.card{padding:1.5rem;border:1px solid var(--p-content-border-color);border-radius:1rem;margin:1rem 0;background:var(--p-content-background)}.form,.header,.filters{display:flex;gap:1rem;flex-wrap:wrap}.line{display:grid;grid-template-columns:2fr 2fr 1fr 1fr;gap:.7rem;margin:.7rem 0}label{display:grid;gap:.3rem;font-weight:600}.check{display:flex;align-items:center}input,select{padding:.7rem;border:1px solid var(--p-content-border-color);border-radius:.5rem;background:transparent;color:inherit}button{padding:.65rem .9rem;border:0;border-radius:.5rem;background:var(--p-primary-color);color:var(--p-primary-contrast-color);font-weight:700}.secondary{background:transparent;color:inherit;border:1px solid var(--p-content-border-color)}.danger{background:#ef4444}.table{overflow:auto}table{width:100%;border-collapse:collapse}td,th{padding:.7rem;border-bottom:1px solid var(--p-content-border-color);text-align:left}.error{color:#ef4444}@media(max-width:1000px){.statement-cards{grid-template-columns:repeat(2,1fr)}}@media(max-width:850px){.columns,.statement-cards{grid-template-columns:1fr}.line{grid-template-columns:1fr 1fr}.page{padding:1rem}}.actions{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}.full{width:100%}.reversal{display:grid;gap:.65rem;padding:1rem;border:1px solid var(--p-content-border-color);border-radius:.5rem;margin-bottom:1rem}.success{padding:.75rem;background:#dcfce7;color:#166534}.account-form{display:grid;gap:.8rem}.section-header{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}</style>
