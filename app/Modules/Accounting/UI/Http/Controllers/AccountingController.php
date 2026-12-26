@@ -41,7 +41,15 @@ final class AccountingController extends Controller
             'filters' => compact('from', 'to'),
             'accounts' => DB::table('accounting_accounts')->orderBy('code')->get(),
             'periods' => DB::table('accounting_periods')->orderByDesc('year')->orderByDesc('month')->get(),
-            'entries' => DB::table('accounting_journal_entries')->whereBetween('entry_date', [$from, $to])->orderByDesc('entry_date')->orderByDesc('id')->get(),
+            'entries' => DB::table('accounting_journal_entries as e')
+                ->select('e.*')
+                ->selectSub(DB::table('accounting_journal_entries as r')
+                    ->selectRaw('MIN(r.number)')->where('r.source_type', 'manual_reversal')
+                    ->where('r.status', 'posted')->whereColumn('r.source_id', 'e.id'), 'reversal_number')
+                ->whereBetween('e.entry_date', [$from, $to])->orderByDesc('e.entry_date')->orderByDesc('e.id')->get(),
+            'canManageAccounts' => Gate::allows('accounting.accounts.manage'),
+            'canManagePeriods' => Gate::allows('accounting.periods.manage'),
+            'canPostEntries' => Gate::allows('accounting.entries.create'),
             'trialBalance' => $trialBalance,
             'statements' => [
                 'debits' => number_format($totalDebit, 2, '.', ''), 'credits' => number_format($totalCredit, 2, '.', ''),
@@ -57,13 +65,107 @@ final class AccountingController extends Controller
     public function account(Request $request): RedirectResponse
     {
         Gate::authorize('accounting.accounts.manage');
-        $data = $request->validate([
-            'code' => ['required', 'string', 'max:30', 'unique:accounting_accounts,code'], 'name' => ['required', 'string', 'max:150'],
-            'type' => ['required', Rule::in(['asset', 'liability', 'equity', 'revenue', 'expense'])],
-            'parent_id' => ['nullable', 'integer', 'exists:accounting_accounts,id'], 'accepts_entries' => ['required', 'boolean'],
-        ]);
-        DB::table('accounting_accounts')->insert([...$data, 'active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $data = $this->accountData($request);
+        DB::transaction(function () use ($data): void {
+            $this->validateParent($data['parent_id']);
+            DB::table('accounting_accounts')->insert([...$data, 'active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        }, 5);
         return back()->with('success', 'Cuenta contable creada.');
+    }
+
+    public function updateAccount(Request $request, int $accountId): RedirectResponse
+    {
+        Gate::authorize('accounting.accounts.manage');
+        $data = $this->accountData($request, $accountId);
+
+        DB::transaction(function () use ($data, $accountId): void {
+            $account = DB::table('accounting_accounts')->where('id', $accountId)->lockForUpdate()->first();
+            abort_if($account === null, 404);
+
+            if ((int) $account->parent_id !== (int) $data['parent_id']) {
+                $this->validateParent($data['parent_id'], $accountId);
+            }
+
+            if ($account->type !== $data['type'] &&
+                ($this->hasOperationalAccountLinks($accountId) ||
+                    DB::table('accounting_journal_lines')->where('account_id', $accountId)->exists() ||
+                    DB::table('accounting_accounts')->where('parent_id', $accountId)->exists())) {
+                throw ValidationException::withMessages(['type' => 'El tipo de una cuenta usada o con subcuentas debe conservarse.']);
+            }
+
+            if (! $data['accepts_entries'] && $this->hasOperationalAccountLinks($accountId)) {
+                throw ValidationException::withMessages(['accepts_entries' => 'La cuenta está configurada para operaciones del ERP.']);
+            }
+
+            DB::table('accounting_accounts')->where('id', $accountId)->update([...$data, 'updated_at' => now()]);
+        }, 5);
+
+        return back()->with('success', 'Cuenta contable actualizada.');
+    }
+
+    public function toggleAccount(Request $request, int $accountId): RedirectResponse
+    {
+        Gate::authorize('accounting.accounts.manage');
+        $request->validate(['active' => ['required', 'boolean']]);
+        $active = $request->boolean('active');
+
+        DB::transaction(function () use ($accountId, $active): void {
+            $account = DB::table('accounting_accounts')->where('id', $accountId)->lockForUpdate()->first();
+            abort_if($account === null, 404);
+            if ($active) {
+                $this->validateParent($account->parent_id === null ? null : (int) $account->parent_id, $accountId);
+            } elseif ($this->hasOperationalAccountLinks($accountId) ||
+                DB::table('accounting_accounts')->where('parent_id', $accountId)->where('active', true)->exists()) {
+                throw ValidationException::withMessages(['active' => 'La cuenta tiene subcuentas activas o está vinculada a operaciones del ERP.']);
+            }
+
+            DB::table('accounting_accounts')->where('id', $accountId)->update(['active' => $active, 'updated_at' => now()]);
+        }, 5);
+
+        return back()->with('success', $active ? 'Cuenta contable activada.' : 'Cuenta contable desactivada.');
+    }
+
+    private function accountData(Request $request, ?int $accountId = null): array
+    {
+        $code = Rule::unique('accounting_accounts', 'code');
+        if ($accountId !== null) {
+            $code->ignore($accountId);
+        }
+        $data = $request->validate([
+            'code' => ['required', 'string', 'max:30', $code],
+            'name' => ['required', 'string', 'max:150'],
+            'type' => ['required', Rule::in(['asset', 'liability', 'equity', 'revenue', 'expense'])],
+            'parent_id' => ['nullable', 'integer'],
+            'accepts_entries' => ['required', 'boolean'],
+        ]);
+        $data['parent_id'] = isset($data['parent_id']) ? (int) $data['parent_id'] : null;
+
+        return $data;
+    }
+
+    private function validateParent(?int $parentId, ?int $accountId = null): void
+    {
+        $visited = $accountId === null ? [] : [$accountId => true];
+        while ($parentId !== null) {
+            if (isset($visited[$parentId])) {
+                throw ValidationException::withMessages(['parent_id' => 'Selecciona una cuenta superior que no forme un ciclo.']);
+            }
+            $visited[$parentId] = true;
+            $parent = DB::table('accounting_accounts')->where('id', $parentId)->lockForUpdate()->first();
+            if ($parent === null || ! $parent->active) {
+                throw ValidationException::withMessages(['parent_id' => 'Selecciona una cuenta superior activa.']);
+            }
+            $parentId = $parent->parent_id === null ? null : (int) $parent->parent_id;
+        }
+    }
+
+    private function hasOperationalAccountLinks(int $accountId): bool
+    {
+        return DB::table('accounting_settings')->where('account_id', $accountId)->exists()
+            || DB::table('accounting_treasury_accounts')->where('accounting_account_id', $accountId)->where('active', true)->exists()
+            || DB::table('accounting_expenses')->where('expense_account_id', $accountId)->exists()
+            || DB::table('accounting_loans')->where('liability_account_id', $accountId)
+                ->orWhere('interest_expense_account_id', $accountId)->exists();
     }
 
     public function period(Request $request): RedirectResponse
@@ -142,5 +244,49 @@ final class AccountingController extends Controller
             throw ValidationException::withMessages(['entry' => $exception->getMessage()]);
         }
         return back()->with('success', 'Asiento contable publicado.');
+    }
+
+    public function reverseJournal(Request $request, int $entryId, AccountingPostingInterface $posting): RedirectResponse
+    {
+        Gate::authorize('accounting.entries.create');
+        $data = $request->validate([
+            'entry_date' => ['required', 'date_format:Y-m-d'],
+            'reason' => ['required', 'string', 'max:180'],
+        ]);
+
+        try {
+            DB::transaction(function () use ($request, $entryId, $posting, $data): void {
+                $entry = DB::table('accounting_journal_entries')->where('id', $entryId)->lockForUpdate()->first();
+                abort_if($entry === null, 404);
+                if ($entry->status !== 'posted' || $entry->source_type !== 'manual') {
+                    throw new DomainException('Solo se puede revertir un asiento manual publicado.');
+                }
+                if ($data['entry_date'] < substr((string) $entry->entry_date, 0, 10)) {
+                    throw new DomainException('La fecha de reversión debe ser igual o posterior al asiento original.');
+                }
+                if (DB::table('accounting_journal_entries')->where('source_type', 'manual_reversal')->where('source_id', $entryId)->exists()) {
+                    throw new DomainException('El asiento ya tiene una reversión.');
+                }
+
+                $lines = DB::table('accounting_journal_lines')->where('entry_id', $entryId)->orderBy('line_number')->get()
+                    ->map(fn ($line): array => [
+                        'account_id' => $line->account_id,
+                        'description' => $line->description,
+                        'debit' => $line->credit,
+                        'credit' => $line->debit,
+                    ])->all();
+                $posting->post([
+                    'entry_date' => $data['entry_date'],
+                    'description' => "Reversión de {$entry->number}. ".$data['reason'],
+                    'reference' => $entry->number,
+                    'source_type' => 'manual_reversal',
+                    'source_id' => $entryId,
+                ], $lines, (int) $request->user()->getAuthIdentifier());
+            }, 5);
+        } catch (DomainException $exception) {
+            throw ValidationException::withMessages(['reversal' => $exception->getMessage()]);
+        }
+
+        return back()->with('success', 'Asiento de reversión publicado.');
     }
 }

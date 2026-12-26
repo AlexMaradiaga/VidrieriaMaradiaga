@@ -26,11 +26,12 @@ final class OperationalAccountingController extends Controller
     {
         Gate::authorize('accounting.treasury.view');
         return Inertia::render('Accounting/Treasury', [
+            'canManage' => Gate::allows('accounting.treasury.manage'),
             'accounts' => DB::table('accounting_treasury_accounts as t')->join('accounting_accounts as a', 'a.id', '=', 't.accounting_account_id')
                 ->leftJoin('accounting_journal_lines as l', 'l.account_id', '=', 'a.id')
                 ->leftJoin('accounting_journal_entries as e', function ($join): void { $join->on('e.id', '=', 'l.entry_id')->where('e.status', 'posted'); })
-                ->groupBy('t.id', 't.code', 't.name', 't.type', 't.bank_name', 't.account_number', 't.active', 'a.code', 'a.name')
-                ->orderBy('t.name')->get(['t.id', 't.code', 't.name', 't.type', 't.bank_name', 't.account_number', 't.active',
+                ->groupBy('t.id', 't.code', 't.name', 't.type', 't.bank_name', 't.account_number', 't.accounting_account_id', 't.active', 'a.code', 'a.name')
+                ->orderBy('t.name')->get(['t.id', 't.code', 't.name', 't.type', 't.bank_name', 't.account_number', 't.accounting_account_id', 't.active',
                     'a.code as ledger_code', 'a.name as ledger_name', DB::raw('COALESCE(SUM(CASE WHEN e.id IS NOT NULL THEN l.debit-l.credit ELSE 0 END),0) as balance')]),
             'ledgerAccounts' => DB::table('accounting_accounts')->where('type', 'asset')->where('active', true)->where('accepts_entries', true)->orderBy('code')->get(['id', 'code', 'name']),
         ]);
@@ -39,16 +40,116 @@ final class OperationalAccountingController extends Controller
     public function storeTreasury(Request $request): RedirectResponse
     {
         Gate::authorize('accounting.treasury.manage');
-        $data = $request->validate([
-            'code' => ['required', 'string', 'max:30', 'unique:accounting_treasury_accounts,code'],
-            'name' => ['required', 'string', 'max:150'], 'type' => ['required', Rule::in(['cash', 'bank', 'wallet'])],
-            'accounting_account_id' => ['required', 'integer', 'exists:accounting_accounts,id', 'unique:accounting_treasury_accounts,accounting_account_id'],
-            'bank_name' => ['nullable', 'string', 'max:120'], 'account_number' => ['nullable', 'string', 'max:80'],
-        ]);
-        $validAccount = DB::table('accounting_accounts')->where('id', $data['accounting_account_id'])->where('type', 'asset')->where('active', true)->where('accepts_entries', true)->exists();
-        if (! $validAccount) throw ValidationException::withMessages(['accounting_account_id' => 'Selecciona una cuenta contable de activo disponible.']);
-        DB::table('accounting_treasury_accounts')->insert([...$data, 'active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $data = $this->treasuryData($request);
+        DB::transaction(function () use ($data): void {
+            $this->validateTreasuryLedger($data['accounting_account_id']);
+            DB::table('accounting_treasury_accounts')->insert([...$data, 'active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        }, 5);
+
         return back()->with('success', 'Caja o cuenta bancaria creada.');
+    }
+
+    public function updateTreasury(Request $request, int $treasuryId): RedirectResponse
+    {
+        Gate::authorize('accounting.treasury.manage');
+        $data = $this->treasuryData($request, $treasuryId);
+
+        DB::transaction(function () use ($data, $treasuryId): void {
+            $treasury = DB::table('accounting_treasury_accounts')->where('id', $treasuryId)->lockForUpdate()->first();
+            abort_if($treasury === null, 404);
+            $oldLedger = (int) $treasury->accounting_account_id;
+            $ledgerChanged = $oldLedger !== $data['accounting_account_id'];
+
+            if ($ledgerChanged || $treasury->type !== $data['type']) {
+                DB::table('accounting_accounts')->where('id', $oldLedger)->lockForUpdate()->first();
+                if (DB::table('accounting_journal_lines')->where('account_id', $oldLedger)->exists()
+                    || $this->treasuryHasOperations($treasuryId)) {
+                    throw ValidationException::withMessages(['accounting_account_id' => 'El tipo y la cuenta contable deben conservarse cuando existe historial. Registra una nueva cuenta para la configuración correcta.']);
+                }
+            }
+
+            if ($ledgerChanged) {
+                $this->validateTreasuryLedger($data['accounting_account_id']);
+            }
+
+            DB::table('accounting_treasury_accounts')->where('id', $treasuryId)->update([...$data, 'updated_at' => now()]);
+        }, 5);
+
+        return back()->with('success', 'Cuenta de tesorería actualizada.');
+    }
+
+    public function toggleTreasury(Request $request, int $treasuryId): RedirectResponse
+    {
+        Gate::authorize('accounting.treasury.manage');
+        $request->validate(['active' => ['required', 'boolean']]);
+        $active = $request->boolean('active');
+
+        DB::transaction(function () use ($active, $treasuryId): void {
+            $treasury = DB::table('accounting_treasury_accounts')->where('id', $treasuryId)->lockForUpdate()->first();
+            abort_if($treasury === null, 404);
+            if ((bool) $treasury->active === $active) {
+                return;
+            }
+
+            $ledgerId = (int) $treasury->accounting_account_id;
+            if ($active) {
+                $this->validateTreasuryLedger($ledgerId);
+            } else {
+                DB::table('accounting_accounts')->where('id', $ledgerId)->lockForUpdate()->first();
+                $balance = DB::table('accounting_journal_lines as l')
+                    ->join('accounting_journal_entries as e', 'e.id', '=', 'l.entry_id')
+                    ->where('l.account_id', $ledgerId)->where('e.status', 'posted')
+                    ->selectRaw('COALESCE(SUM(l.debit - l.credit), 0) as balance')->first()->balance;
+                if (! BigDecimal::of((string) $balance)->isZero()) {
+                    throw ValidationException::withMessages(['active' => 'La cuenta de tesorería tiene saldo contable. Revisa sus movimientos antes de desactivarla.']);
+                }
+            }
+
+            DB::table('accounting_treasury_accounts')->where('id', $treasuryId)->update(['active' => $active, 'updated_at' => now()]);
+        }, 5);
+
+        return back()->with('success', $active ? 'Cuenta de tesorería activada.' : 'Cuenta de tesorería desactivada.');
+    }
+
+    private function treasuryData(Request $request, ?int $treasuryId = null): array
+    {
+        $code = Rule::unique('accounting_treasury_accounts', 'code');
+        $ledger = Rule::unique('accounting_treasury_accounts', 'accounting_account_id');
+        if ($treasuryId !== null) {
+            $code->ignore($treasuryId);
+            $ledger->ignore($treasuryId);
+        }
+        $data = $request->validate([
+            'code' => ['required', 'string', 'max:30', $code],
+            'name' => ['required', 'string', 'max:150'],
+            'type' => ['required', Rule::in(['cash', 'bank', 'wallet'])],
+            'accounting_account_id' => ['required', 'integer', $ledger],
+            'bank_name' => ['nullable', 'string', 'max:120'],
+            'account_number' => ['nullable', 'string', 'max:80'],
+        ]);
+        $data['accounting_account_id'] = (int) $data['accounting_account_id'];
+
+        return $data;
+    }
+
+    private function validateTreasuryLedger(int $ledgerId): void
+    {
+        $account = DB::table('accounting_accounts')->where('id', $ledgerId)->lockForUpdate()->first();
+        if ($account === null || $account->type !== 'asset' || ! $account->active || ! $account->accepts_entries) {
+            throw ValidationException::withMessages(['accounting_account_id' => 'Selecciona una cuenta contable de activo disponible.']);
+        }
+    }
+
+    private function treasuryHasOperations(int $treasuryId): bool
+    {
+        foreach (['sales_documents', 'sales_payments', 'purchasing_documents', 'purchasing_payments',
+            'accounting_expenses', 'accounting_expense_payments', 'accounting_loans', 'accounting_loan_payments'] as $table) {
+            if (DB::table($table)->where('treasury_account_id', $treasuryId)->exists()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function expenses(Request $request): Response

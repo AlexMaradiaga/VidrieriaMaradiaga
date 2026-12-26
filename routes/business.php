@@ -48,12 +48,17 @@ Route::middleware(['auth', 'active'])->group(function (): void {
     Route::prefix('accounting')->name('accounting.')->group(function (): void {
         Route::get('/', [AccountingController::class, 'index'])->name('index');
         Route::post('/accounts', [AccountingController::class, 'account'])->name('accounts.store');
+        Route::put('/accounts/{accountId}', [AccountingController::class, 'updateAccount'])->whereNumber('accountId')->name('accounts.update');
+        Route::patch('/accounts/{accountId}/active', [AccountingController::class, 'toggleAccount'])->whereNumber('accountId')->name('accounts.active');
         Route::post('/periods', [AccountingController::class, 'period'])->name('periods.store');
         Route::patch('/periods/{periodId}/close', [AccountingController::class, 'closePeriod'])->whereNumber('periodId')->name('periods.close');
         Route::post('/journal', [AccountingController::class, 'journal'])->name('journal.store');
+        Route::post('/journal/{entryId}/reverse', [AccountingController::class, 'reverseJournal'])->whereNumber('entryId')->name('journal.reverse');
         Route::get('/monthly-close', [MonthlyAccountingController::class, 'index'])->name('monthly-close.index');
         Route::get('/treasury', [OperationalAccountingController::class, 'treasury'])->name('treasury.index');
         Route::post('/treasury', [OperationalAccountingController::class, 'storeTreasury'])->name('treasury.store');
+        Route::put('/treasury/{treasuryId}', [OperationalAccountingController::class, 'updateTreasury'])->whereNumber('treasuryId')->name('treasury.update');
+        Route::patch('/treasury/{treasuryId}/active', [OperationalAccountingController::class, 'toggleTreasury'])->whereNumber('treasuryId')->name('treasury.active');
         Route::get('/expenses', [OperationalAccountingController::class, 'expenses'])->name('expenses.index');
         Route::post('/expenses', [OperationalAccountingController::class, 'storeExpense'])->name('expenses.store');
         Route::post('/expenses/{expenseId}/payments', [OperationalAccountingController::class, 'payExpense'])->whereNumber('expenseId')->name('expenses.payments.store');

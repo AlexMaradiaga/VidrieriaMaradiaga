@@ -40,7 +40,7 @@ final class SqlAccountingPosting implements AccountingPostingInterface
                     continue;
                 }
 
-                $account = DB::table('accounting_accounts')->where('id', (int) $line['account_id'])->first();
+                $account = DB::table('accounting_accounts')->where('id', (int) $line['account_id'])->lockForUpdate()->first();
                 if ($account === null || ! $account->active || ! $account->accepts_entries) {
                     throw new DomainException('Una cuenta contable no está disponible para movimientos.');
                 }
