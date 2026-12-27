@@ -7,6 +7,7 @@ use App\Modules\Inventory\Application\Ports\InventoryOperationsInterface;
 use App\Modules\Projects\Application\ProjectWorkflow;
 use App\Modules\Projects\UI\Http\Controllers\ProjectController;
 use App\Modules\Sales\UI\Http\Controllers\CustomerController;
+use App\Modules\Sales\UI\Http\Controllers\SalesController;
 use Carbon\CarbonImmutable;
 use Database\Seeders\AccessRolesSeeder;
 use Illuminate\Contracts\Console\Kernel;
@@ -96,10 +97,23 @@ assert($project===$workflow->sell($id,$sale,(int) $user->id));
 assert(DB::table('inventory_movements')->count()===0);
 $line = (int) DB::table('project_quote_lines')->value('id');
 $fabrication = ['operation_key'=>(string) Str::uuid(),'responsible'=>'Taller','lines'=>[['line_id'=>$line,'quantity'=>3]]];
-$reject(fn () => $workflow->createOrder($project,'fabrication',$fabrication,(int) $user->id), 'project');
 $ledger = DB::table('accounting_accounts')->insertGetId(['code'=>'101','name'=>'Caja','type'=>'asset','accepts_entries'=>true,'active'=>true]);
 $cash = DB::table('accounting_treasury_accounts')->insertGetId(['code'=>'CAJA','name'=>'Caja principal','type'=>'cash','accounting_account_id'=>$ledger,'active'=>true]);
-$payment = ['operation_key'=>(string) Str::uuid(),'paid_on'=>$today,'amount'=>100,'treasury_account_id'=>$cash,'method'=>'cash'];
+$legacyKey = (string) Str::uuid();
+$legacyId = DB::table('sold_project_payments')->insertGetId([
+    'project_id'=>$project, 'operation_key'=>$legacyKey, 'paid_on'=>$today, 'amount'=>25,
+    'treasury_account_id'=>$cash, 'method'=>'cash', 'received_by'=>$user->id,
+]);
+$migration = require glob('database/migrations/*unify_project_collections_in_sales.php')[0];
+$migration->up();
+assert($workflow->paid($project)->isEqualTo('25'));
+$reject(fn () => $workflow->createOrder($project,'fabrication',$fabrication,(int) $user->id), 'project');
+$migration->down();
+assert(DB::table('sold_project_payments')->count()===1);
+$migration->up();
+assert($workflow->paid($project)->isEqualTo('25'));
+assert(str_contains($controller->printLegacyReceipt((int) $legacyId)->render(), 'REC-'));
+$payment = ['operation_key'=>(string) Str::uuid(),'paid_on'=>$today,'amount'=>75,'treasury_account_id'=>$cash,'method'=>'cash'];
 $workflow->recordPayment($project,$payment,(int) $user->id);
 $workflow->recordPayment($project,$payment,(int) $user->id);
 assert($workflow->paid($project)->isEqualTo('100'));
@@ -148,13 +162,39 @@ $controller->index($request(['view'=>'control','pending'=>1]));
 $number = ProjectWorkflow::quoteNumber($id);
 assert(str_contains($controller->printQuote($id)->render(),$number));
 assert(str_contains($controller->printOrder($shipment)->render(),'Receptor de prueba'));
-assert(str_contains($controller->printReceipt((int) DB::table('sold_project_payments')->value('id'))->render(),$number));
+assert(str_contains($controller->printReceipt((int) DB::table('sales_payments')->where('project_id',$project)->max('id'))->render(),$number));
 $controller->fiscal($request(['modality'=>'cai','fiscal_number'=>'001-001-01-00000001','authorization_code'=>'CAI-DE-PRUEBA',
     'issued_on'=>$today,'total'=>501]),$project,$workflow);
 assert(DB::table('project_fiscal_documents')->where('project_id',$project)->value('fiscal_number')==='001-001-01-00000001');
 assert(DB::table('inventory_movements')->count()===1);
 assert(DB::table('sales_documents')->count()===0);
 
-(require glob('database/migrations/*create_project_sales_workflow.php')[0])->down();
-assert(! DB::getSchemaBuilder()->hasColumn('purchasing_documents','project_id'));
+$warehouse = DB::table('inventory_warehouses')->insertGetId(['code'=>'TEST', 'name'=>'Bodega de prueba']);
+$location = DB::table('inventory_locations')->insertGetId(['warehouse_id'=>$warehouse, 'code'=>'P1', 'name'=>'Prueba']);
+$catalogueSale = DB::table('sales_documents')->insertGetId([
+    'operation_key'=>(string) Str::uuid(), 'number'=>'VTA-PRUEBA', 'document_date'=>$today, 'customer_id'=>$customer,
+    'location_id'=>$location, 'status'=>'posted','payment_type'=>'credit','subtotal'=>25,'discount'=>0,'tax'=>0,
+    'total'=>25,'paid_amount'=>15,'created_by'=>$user->id,'posted_by'=>$user->id,'posted_at'=>now(),
+]);
+DB::table('sales_payments')->insert([
+    'sale_id'=>$catalogueSale,'payment_date'=>$today,'amount'=>15,'method'=>'cash',
+    'treasury_account_id'=>$cash,'received_by'=>$user->id,
+]);
+$inertiaRequest = Request::create('/sales', 'GET', [], [], [], ['HTTP_X_INERTIA'=>'true']);
+$response = (new SalesController())->index()->toResponse($inertiaRequest);
+$listed = json_decode($response->getContent(), true, 512, JSON_THROW_ON_ERROR)['props']['sales']['data'];
+assert(count($listed)===2);
+$byOrigin = array_column($listed, null, 'origin');
+assert($byOrigin['project']['number'] === $number && (float) $byOrigin['project']['paid_amount'] === 100.0);
+assert((float) $byOrigin['project']['invoiced_amount'] === 501.0);
+assert($byOrigin['catalogue']['number'] === 'VTA-PRUEBA' && (float) $byOrigin['catalogue']['paid_amount'] === 15.0);
+assert(DB::table('sold_project_payments')->count()===1);
+assert(DB::table('sales_payments')->where('project_id',$project)->count()===2);
+assert(DB::table('accounting_journal_entries')->count()===0);
+try {
+    $migration->down();
+    throw new RuntimeException('La reversión debe conservar los nuevos cobros.');
+} catch (LogicException $expected) {
+    assert(DB::table('sales_payments')->count()===3);
+}
 echo "Consumo, vigencia, ventas, historial del cliente, anticipos, pedidos parciales, entregas, recibo y vínculo fiscal verificados.\n";

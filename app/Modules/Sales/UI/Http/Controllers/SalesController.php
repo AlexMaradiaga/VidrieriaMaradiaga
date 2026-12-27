@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Sales\UI\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Modules\Projects\Application\ProjectWorkflow;
 use App\Modules\Sales\Application\Ports\SalesServiceInterface;
 use DomainException;
 use Illuminate\Http\RedirectResponse;
@@ -21,10 +22,39 @@ final class SalesController extends Controller
     public function index(): Response
     {
         Gate::authorize('sales.view');
+        $catalogueSales = DB::table('sales_documents as sale')
+            ->join('sales_customers as customer', 'customer.id', '=', 'sale.customer_id')
+            ->select('sale.id', 'sale.number', 'sale.document_date', 'customer.name as customer',
+                'sale.payment_type', 'sale.status', 'sale.total', 'sale.paid_amount')
+            ->selectRaw("'catalogue' as origin, NULL as quote_id, CAST(NULL AS VARCHAR(8000)) as customer_snapshot, NULL as invoiced_amount");
+
+        $projectPayments = DB::table('sales_payments')->selectRaw('project_id, SUM(amount) as amount')
+            ->whereNotNull('project_id')->groupBy('project_id');
+        $projectInvoices = DB::table('project_fiscal_documents')->selectRaw('project_id, SUM(total) as amount')
+            ->groupBy('project_id');
+        $projectSales = DB::table('sold_projects as project')->join('project_quotes as quote', 'quote.id', '=', 'project.quote_id')
+            ->leftJoinSub($projectPayments, 'collections', 'collections.project_id', '=', 'project.id')
+            ->leftJoinSub($projectInvoices, 'invoices', 'invoices.project_id', '=', 'project.id')
+            ->select('project.id')
+            ->selectRaw("CAST(NULL AS VARCHAR(30)) as number, project.sold_on as document_date, CAST(NULL AS VARCHAR(150)) as customer,
+                CAST(NULL AS VARCHAR(10)) as payment_type, 'confirmed' as status, quote.total, COALESCE(collections.amount, 0) as paid_amount,
+                'project' as origin, quote.id as quote_id, quote.customer_snapshot, COALESCE(invoices.amount, 0) as invoiced_amount");
+
+        $sales = DB::query()->fromSub($catalogueSales->unionAll($projectSales), 'unified_sales')
+            ->orderByDesc('document_date')->orderByDesc('id')->orderBy('origin')->paginate(40)->withQueryString()
+            ->through(function (object $sale): object {
+                if ($sale->origin === 'project') {
+                    $sale->number = ProjectWorkflow::quoteNumber((int) $sale->quote_id);
+                    $sale->customer = json_decode($sale->customer_snapshot, true, 512, JSON_THROW_ON_ERROR)['name'];
+                    $sale->document_date = substr((string) $sale->document_date, 0, 10);
+                }
+                unset($sale->customer_snapshot);
+                return $sale;
+            });
+
         return Inertia::render('Sales/Index', [
-            'sales' => DB::table('sales_documents as s')->join('sales_customers as c', 'c.id', '=', 's.customer_id')
-                ->orderByDesc('s.document_date')->orderByDesc('s.id')
-                ->get(['s.id', 's.number', 's.document_date', 'c.name as customer', 's.payment_type', 's.status', 's.total', 's.paid_amount']),
+            'sales' => $sales,
+            'canPay' => Gate::allows('sales.payments.manage'),
             'treasuryAccounts' => DB::table('accounting_treasury_accounts')->where('active', true)->orderBy('name')->get(['id', 'name', 'type']),
         ]);
     }

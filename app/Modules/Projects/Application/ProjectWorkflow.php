@@ -109,7 +109,7 @@ final class ProjectWorkflow
         DB::transaction(function () use ($projectId, $data, $userId): void {
             $project = $this->lockProject($projectId);
             $key = strtolower($data['operation_key']);
-            if (DB::table('sold_project_payments')->where('project_id', $projectId)->where('operation_key', $key)->exists()) {
+            if (DB::table('sales_payments')->where('project_id', $projectId)->where('project_operation_key', $key)->exists()) {
                 return;
             }
             $total = DB::table('project_quotes')->where('id', $project->quote_id)->value('total');
@@ -120,16 +120,18 @@ final class ProjectWorkflow
                 ! DB::table('accounting_treasury_accounts')->where('id', $data['treasury_account_id'])->where('active', true)->exists()) {
                 $this->invalid('Revisa la fecha de cobro y la cuenta de tesorería.');
             }
-            DB::table('sold_project_payments')->insert([
-                ...$data, 'operation_key' => $key, 'project_id' => $projectId, 'received_by' => $userId,
-                'created_at' => now(), 'updated_at' => now(),
+            DB::table('sales_payments')->insert([
+                'sale_id' => null, 'project_id' => $projectId, 'project_operation_key' => $key,
+                'payment_date' => $data['paid_on'], 'amount' => $data['amount'], 'method' => $data['method'],
+                'reference' => $data['reference'] ?? null, 'treasury_account_id' => $data['treasury_account_id'],
+                'received_by' => $userId, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }, 5);
     }
 
     public function paid(int $projectId): BigDecimal
     {
-        return BigDecimal::of((string) DB::table('sold_project_payments')->where('project_id', $projectId)->sum('amount'));
+        return BigDecimal::of((string) DB::table('sales_payments')->where('project_id', $projectId)->sum('amount'));
     }
 
     public function createOrder(int $projectId, string $kind, array $data, int $userId): int

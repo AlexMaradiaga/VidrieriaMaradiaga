@@ -135,7 +135,7 @@ function saveIssue() {
                 <div v-if="payments.length" class="table"><table>
                     <thead><tr><th>Fecha</th><th>Medio</th><th>Cuenta</th><th>Importe</th><th>Recibo interno</th></tr></thead>
                     <tbody><tr v-for="p in payments" :key="p.id"><td>{{ date(p.paid_on) }}</td><td>{{ methodLabels[p.method] }} {{ p.reference }}</td><td>{{ p.treasury }}</td><td>{{ amount(p.amount) }}</td>
-                        <td v-if="canPay"><a :href="'/projects/payments/'+p.id+'/print'" target="_blank" rel="noopener">Imprimir</a></td><td v-else>—</td></tr></tbody>
+                        <td v-if="canPay"><a :href="'/projects/receipts/'+p.id+'/print'" target="_blank" rel="noopener">Imprimir</a></td><td v-else>—</td></tr></tbody>
                 </table></div>
             </section>
             <section class="card">

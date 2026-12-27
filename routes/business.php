@@ -63,7 +63,8 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::post('/{projectId}/orders/{orderId}/materials', [ProjectController::class, 'issue'])->whereNumber(['projectId', 'orderId'])->name('orders.materials');
         Route::post('/{projectId}/fiscal', [ProjectController::class, 'fiscal'])->whereNumber('projectId')->name('fiscal.store');
         Route::get('/orders/{orderId}/print', [ProjectController::class, 'printOrder'])->whereNumber('orderId')->name('orders.print');
-        Route::get('/payments/{paymentId}/print', [ProjectController::class, 'printReceipt'])->whereNumber('paymentId')->name('payments.print');
+        Route::get('/payments/{paymentId}/print', [ProjectController::class, 'printLegacyReceipt'])->whereNumber('paymentId')->name('payments.legacy-print');
+        Route::get('/receipts/{paymentId}/print', [ProjectController::class, 'printReceipt'])->whereNumber('paymentId')->name('payments.print');
     });
 
     Route::prefix('accounting')->name('accounting.')->group(function (): void {

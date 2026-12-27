@@ -53,7 +53,7 @@ final class ProjectController extends Controller
         $rows = $quotes->orderByDesc('q.id')->paginate(30)->withQueryString();
         $ids = $rows->getCollection()->pluck('project_id')->filter()->values();
         $orders = DB::table('project_orders')->whereIn('project_id', $ids)->orderBy('id')->get()->groupBy('project_id');
-        $payments = DB::table('sold_project_payments')->whereIn('project_id', $ids)->groupBy('project_id')
+        $payments = DB::table('sales_payments')->whereIn('project_id', $ids)->groupBy('project_id')
             ->selectRaw('project_id, SUM(amount) as paid')->pluck('paid', 'project_id');
         $purchases = DB::table('purchasing_documents as p')->join('inventory_suppliers as s', 's.id', '=', 'p.supplier_id')
             ->whereIn('p.project_id', $ids)->where('p.status', 'posted')
@@ -151,9 +151,9 @@ final class ProjectController extends Controller
         $id = $project?->id;
         $orders = $id === null ? collect() : DB::table('project_orders')->where('project_id', $id)->orderBy('id')->get()
             ->map(fn ($o) => [...$this->orderData($o), 'lines' => $this->orderLines((int) $o->id)]);
-        $payments = $id === null || ! Gate::allows('sales.view') ? [] : DB::table('sold_project_payments as p')
+        $payments = $id === null || ! Gate::allows('sales.view') ? [] : DB::table('sales_payments as p')
             ->join('accounting_treasury_accounts as t', 't.id', '=', 'p.treasury_account_id')->where('p.project_id', $id)
-            ->orderByDesc('p.paid_on')->get(['p.id', 'p.paid_on', 'p.amount', 'p.method', 'p.reference', 't.name as treasury']);
+            ->orderByDesc('p.payment_date')->get(['p.id', 'p.payment_date as paid_on', 'p.amount', 'p.method', 'p.reference', 't.name as treasury']);
         $purchases = $id === null ? [] : DB::table('purchasing_documents as p')
             ->join('inventory_suppliers as s', 's.id', '=', 'p.supplier_id')->where('p.project_id', $id)
             ->where('p.status', 'posted')->orderByDesc('p.document_date')->get([
@@ -341,11 +341,27 @@ final class ProjectController extends Controller
         ]);
     }
 
+    public function printLegacyReceipt(int $paymentId): View
+    {
+        Gate::authorize('sales.payments.manage');
+        $id = DB::table('sold_project_payments as legacy')->join('sales_payments as p', function ($join): void {
+            $join->on('legacy.operation_key', '=', 'p.project_operation_key')->on('legacy.project_id', '=', 'p.project_id');
+        })->where('legacy.id', $paymentId)->value('p.id');
+        abort_if($id === null, 404);
+
+        return $this->printReceipt((int) $id);
+    }
+
     public function printReceipt(int $paymentId): View
     {
         Gate::authorize('sales.payments.manage');
-        $receipt = DB::table('sold_project_payments as p')->join('sold_projects as s', 's.id', '=', 'p.project_id')
-            ->where('p.id', $paymentId)->first(['p.id', 'p.paid_on', 'p.amount', 'p.reference', 'p.method', 's.quote_id']);
+        $receipt = DB::table('sales_payments as p')->join('sold_projects as s', 's.id', '=', 'p.project_id')
+            ->leftJoin('sold_project_payments as legacy', function ($join): void {
+                $join->on('legacy.operation_key', '=', 'p.project_operation_key')->on('legacy.project_id', '=', 'p.project_id');
+            })->where('p.id', $paymentId)->first([
+                DB::raw('COALESCE(legacy.id, p.id) as id'), 'p.payment_date as paid_on',
+                'p.amount', 'p.reference', 'p.method', 's.quote_id',
+            ]);
         abort_if($receipt === null, 404);
 
         return view('projects.print', [
