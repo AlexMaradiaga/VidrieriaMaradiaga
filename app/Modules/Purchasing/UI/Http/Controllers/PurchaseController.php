@@ -27,6 +27,7 @@ final class PurchaseController extends Controller
 
         $purchases = DB::table('purchasing_documents as p')
             ->join('inventory_suppliers as s', 's.id', '=', 'p.supplier_id')
+                ->leftJoin('sold_projects as project', 'project.id', '=', 'p.project_id')
             ->orderByDesc('p.document_date')
             ->orderByDesc('p.id')
             ->get([
@@ -48,7 +49,7 @@ final class PurchaseController extends Controller
         ]);
     }
 
-    public function create(): Response
+    public function create(Request $request): Response
     {
         Gate::authorize('purchases.create');
 
@@ -92,6 +93,9 @@ final class PurchaseController extends Controller
             ]);
 
         return Inertia::render('Purchasing/Create', [
+            'projects' => DB::table('sold_projects as p')->join('project_quotes as q', 'q.id', '=', 'p.quote_id')
+                ->orderByDesc('p.id')->get(['p.id', 'q.id as quote_id', 'q.name', 'q.branch']),
+            'selectedProject' => $request->validate(['project' => ['nullable', 'integer', 'exists:sold_projects,id']])['project'] ?? null,
             'suppliers' => $suppliers,
             'locations' => $locations,
             'products' => $products,
@@ -110,6 +114,7 @@ final class PurchaseController extends Controller
             'operation_key' => ['required', 'uuid'],
             'supplier_id' => ['required', 'integer', 'exists:inventory_suppliers,id'],
             'location_id' => ['required', 'integer', 'exists:inventory_locations,id'],
+            'project_id' => ['nullable', 'integer', 'exists:sold_projects,id'],
             'supplier_document' => ['nullable', 'string', 'max:100'],
             'document_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
             'due_date' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:document_date'],

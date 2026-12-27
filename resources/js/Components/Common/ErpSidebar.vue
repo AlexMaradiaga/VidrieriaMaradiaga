@@ -45,6 +45,12 @@ const rawModules: NavModule[] = [
                 permission: "inventory.products.view",
             },
             {
+                label: "Control de fabricación",
+                icon: "pi-hammer",
+                href: "/projects?view=control",
+                permission: "inventory.exits.create",
+            },
+            {
                 label: "Registrar entrada",
                 icon: "pi-arrow-down",
                 href: "/inventory/entries/create",
@@ -124,7 +130,7 @@ const rawModules: NavModule[] = [
         icon: "pi-shopping-cart",
         href: "/sales",
         permission: "sales.view",
-        aliases: ["/sales"],
+        aliases: ["/sales", "/projects"],
         items: [
             {
                 label: "Resumen de ventas",
@@ -137,6 +143,12 @@ const rawModules: NavModule[] = [
                 icon: "pi-plus-circle",
                 href: "/sales/create",
                 permission: "sales.create",
+            },
+            {
+                label: "Cotizaciones y proyectos",
+                icon: "pi-briefcase",
+                href: "/projects",
+                permission: "sales.view",
             },
             {
                 label: "Clientes",

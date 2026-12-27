@@ -41,6 +41,8 @@ const props = defineProps<{
     locations: Location[];
     products: Product[];
     treasuryAccounts: Treasury[];
+    projects: {id:number;quote_id:number;name:string;branch:string}[];
+    selectedProject: number | string | null;
 }>();
 const today = new Date().toISOString().slice(0, 10);
 const emptyLine = (): Line => ({
@@ -52,6 +54,7 @@ const emptyLine = (): Line => ({
     tax_rate: 15,
 });
 const form = useForm({
+    project_id: props.selectedProject ? Number(props.selectedProject) : "" as number | "",
     operation_key: crypto.randomUUID(),
     supplier_id: "",
     location_id: "",
@@ -133,6 +136,15 @@ const submit = () => {
             <Link href="/purchases">Volver</Link>
         </div>
         <form @submit.prevent="submit">
+            <label>Proyecto
+                <select v-model="form.project_id">
+                    <option value="">Compra general</option>
+                    <option v-for="project in projects" :key="project.id" :value="project.id">
+                        {{ 'COT-' + String(project.quote_id).padStart(6, '0') }} · {{ project.name }} ({{ project.branch }})
+                    </option>
+                </select>
+            </label>
+
             <section class="card grid">
                 <label
                     >Proveedor *<select

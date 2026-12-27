@@ -5,6 +5,7 @@ use App\Modules\Accounting\UI\Http\Controllers\AccountingController;
 use App\Modules\Accounting\UI\Http\Controllers\MonthlyAccountingController;
 use App\Modules\Accounting\UI\Http\Controllers\OperationalAccountingController;
 use App\Modules\Partners\UI\Http\Controllers\SupplierController;
+use App\Modules\Projects\UI\Http\Controllers\ProjectController;
 use App\Modules\Sales\UI\Http\Controllers\CustomerController;
 use App\Modules\Sales\UI\Http\Controllers\SalesController;
 use App\Modules\Purchasing\UI\Http\Controllers\PurchaseController;
@@ -42,7 +43,27 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::post('/{saleId}/payments', [SalesController::class, 'payment'])->whereNumber('saleId')->name('payments.store');
         Route::get('/customers', [CustomerController::class, 'index'])->name('customers.index');
         Route::post('/customers', [CustomerController::class, 'store'])->name('customers.store');
+        Route::put('/customers/{customerId}', [CustomerController::class, 'update'])->whereNumber('customerId')->name('customers.update');
         Route::patch('/customers/{customerId}/active', [CustomerController::class, 'active'])->whereNumber('customerId')->name('customers.active');
+    });
+
+    Route::prefix('projects')->name('projects.')->group(function (): void {
+        Route::get('/', [ProjectController::class, 'index'])->name('index');
+        Route::get('/create', [ProjectController::class, 'create'])->name('create');
+        Route::post('/', [ProjectController::class, 'store'])->name('store');
+        Route::post('/validities', [ProjectController::class, 'validity'])->name('validities.store');
+        Route::patch('/validities/{validityId}', [ProjectController::class, 'validity'])->whereNumber('validityId')->name('validities.update');
+        Route::get('/quotes/{quoteId}', [ProjectController::class, 'show'])->whereNumber('quoteId')->name('show');
+        Route::get('/quotes/{quoteId}/print', [ProjectController::class, 'printQuote'])->whereNumber('quoteId')->name('quotes.print');
+        Route::post('/quotes/{quoteId}/sell', [ProjectController::class, 'sell'])->whereNumber('quoteId')->name('sell');
+        Route::post('/{projectId}/payments', [ProjectController::class, 'pay'])->whereNumber('projectId')->name('payments.store');
+        Route::patch('/{projectId}/materials', [ProjectController::class, 'material'])->whereNumber('projectId')->name('materials.update');
+        Route::post('/{projectId}/orders/{kind}', [ProjectController::class, 'order'])->whereNumber('projectId')->whereIn('kind', ['fabrication', 'delivery'])->name('orders.store');
+        Route::patch('/{projectId}/orders/{orderId}', [ProjectController::class, 'orderStatus'])->whereNumber(['projectId', 'orderId'])->name('orders.update');
+        Route::post('/{projectId}/orders/{orderId}/materials', [ProjectController::class, 'issue'])->whereNumber(['projectId', 'orderId'])->name('orders.materials');
+        Route::post('/{projectId}/fiscal', [ProjectController::class, 'fiscal'])->whereNumber('projectId')->name('fiscal.store');
+        Route::get('/orders/{orderId}/print', [ProjectController::class, 'printOrder'])->whereNumber('orderId')->name('orders.print');
+        Route::get('/payments/{paymentId}/print', [ProjectController::class, 'printReceipt'])->whereNumber('paymentId')->name('payments.print');
     });
 
     Route::prefix('accounting')->name('accounting.')->group(function (): void {
@@ -67,4 +88,3 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::post('/loans/{loanId}/payments', [OperationalAccountingController::class, 'payLoan'])->whereNumber('loanId')->name('loans.payments.store');
     });
 });
-

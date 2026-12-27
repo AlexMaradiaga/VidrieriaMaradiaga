@@ -83,6 +83,7 @@ final class SqlPurchaseService implements PurchaseServiceInterface
                 'supplier_document' => $supplierDocument,
                 'document_date' => $data['document_date'], 'due_date' => ($data['due_date'] ?? null) ?: null,
                 'supplier_id' => $data['supplier_id'], 'location_id' => $data['location_id'],
+                'project_id' => $data['project_id'] ?? null,
                 'status' => 'posted', 'payment_type' => $data['payment_type'],
                 'treasury_account_id' => $treasury?->id,
                 'subtotal' => (string) $subtotal, 'discount' => (string) $discountTotal,
