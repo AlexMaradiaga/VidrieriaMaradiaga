@@ -100,6 +100,7 @@ export const i18n = createI18n({
                 help: '¿Necesitas acceso? Solicítalo al administrador.',
             },
             common: {
+                idleSession: { title: 'Inactividad de la sesión', countdown: 'Tu sesión se cerrará en {seconds} segundos.', continue: 'Continuar sesión' },
                 appName: 'Vidriería Maradiaga',
                 select: 'Selecciona',
                 code: 'Código',
@@ -301,6 +302,7 @@ export const i18n = createI18n({
                 help: 'Need access? Ask your administrator.',
             },
             common: {
+                idleSession: { title: 'Inactivity warning', countdown: 'You will be signed out in {seconds} seconds.', continue: 'Stay signed in' },
                 appName: 'Vidriería Maradiaga', select: 'Select', code: 'Code', name: 'Name', product: 'Product', location: 'Location', warehouse: 'Warehouse', unit: 'Unit', quantity: 'Quantity', date: 'Date', reference: 'Reference', notes: 'Notes', description: 'Description', status: 'Status', actions: 'Actions', action: 'Action', active: 'Active', inactive: 'Inactive', activate: 'Activate', deactivate: 'Deactivate', save: 'Save', cancel: 'Cancel', previous: 'Previous', next: 'Next', page: 'Page {current} of {last}', all: 'All', none: 'None', noDescription: 'No description', retry: 'Retry', operationFailed: 'The operation could not be completed.',
             },
             inventory: {

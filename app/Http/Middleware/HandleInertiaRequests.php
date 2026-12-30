@@ -52,6 +52,7 @@ class HandleInertiaRequests extends Middleware
                     ->values()
                     ->all() ?? [],
             ],
+            'idleSession' => fn () => $request->attributes->get('idleSession'),
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),
                 'warning' => fn () => $request->session()->get('warning'),

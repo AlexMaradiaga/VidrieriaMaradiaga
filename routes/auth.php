@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Access\UI\Http\Controllers\AuthenticatedSessionController;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware('guest')->group(function (): void {
@@ -18,3 +19,9 @@ Route::post('/s', [AuthenticatedSessionController::class, 'destroy'])->middlewar
 Route::post('/logout', [AuthenticatedSessionController::class, 'destroy'])
     ->middleware('auth')
     ->name('logout');
+
+Route::match(['get', 'post'], '/session/activity', fn (Request $request) =>
+    response()->json($request->attributes->get('idleSession'))
+        ->header('Cache-Control', 'no-store'))
+    ->middleware(['auth', 'active'])
+    ->name('session.activity');

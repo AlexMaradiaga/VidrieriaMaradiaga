@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\EncryptPrivateResponse;
 use App\Http\Middleware\EnsureUserIsActive;
+use App\Http\Middleware\ExpireIdleSession;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SetLocale;
 use App\Http\Middleware\SecureTransportHeaders;
@@ -39,6 +40,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->web(append: [
             SecureTransportHeaders::class,
             SetLocale::class,
+            ExpireIdleSession::class,
             EncryptPrivateResponse::class,
             HandleInertiaRequests::class,
         ]);

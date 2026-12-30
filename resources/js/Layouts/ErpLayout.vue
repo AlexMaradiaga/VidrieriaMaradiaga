@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { router, useForm, usePage } from "@inertiajs/vue3";
+import Dialog from "primevue/dialog";
+import { useI18n } from "vue-i18n";
+import { useIdleSession, type IdleSession } from "../Composables/useIdleSession";
 import ErpSidebar from "../Components/Common/ErpSidebar.vue";
 
-const page = usePage<{ auth?: { user?: { name: string } | null } }>();
+const page = usePage<{
+    auth?: { user?: { name: string } | null };
+    idleSession?: IdleSession | null;
+}>();
+const { t } = useI18n();
+const idleSession = computed(() => page.props.idleSession);
+const { seconds, renewing, staySignedIn } = useIdleSession(idleSession);
 const sidebarOpen = ref(false);
 const refreshing = ref(false);
 const logoutForm = useForm({});
@@ -35,6 +44,29 @@ const logout = (): void => logoutForm.post("/s");
 </script>
 
 <template>
+    <Dialog
+        :visible="seconds !== null"
+        :header="t('common.idleSession.title')"
+        modal
+        :closable="false"
+        :close-on-escape="false"
+        :draggable="false"
+        :style="{ width: 'min(28rem, calc(100vw - 2rem))' }"
+    >
+        <p role="status" aria-atomic="true">
+            {{ t("common.idleSession.countdown", { seconds }) }}
+        </p>
+        <template #footer>
+            <button
+                type="button"
+                class="p-button p-component"
+                :disabled="renewing || seconds === 0"
+                @click="staySignedIn"
+            >
+                {{ t("common.idleSession.continue") }}
+            </button>
+        </template>
+    </Dialog>
     <ErpSidebar :open="sidebarOpen" @close="sidebarOpen = false" />
     <div class="erp-workspace">
         <header class="erp-topbar">
