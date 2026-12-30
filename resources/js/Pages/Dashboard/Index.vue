@@ -10,7 +10,7 @@ interface Alert {
     minimum_stock: string;
 }
 interface Inventory {
-    inventory_value: string;
+    inventory_value?: string;
     products_total: number;
     products_active: number;
     pending_entries: number;
@@ -85,7 +85,7 @@ const stats = computed(() =>
             note: `${props.inventory?.products_total ?? 0} productos registrados`,
             icon: "pi-box",
             tone: "blue",
-            show: !!props.inventory,
+            show: props.inventory?.inventory_value != null,
         },
         {
             label: "Ventas del mes",

@@ -86,6 +86,12 @@ final class SqlInventoryMovementQuery implements InventoryMovementQueryInterface
             )
             ->leftJoin('users as u', 'u.id', '=', 'm.created_by');
 
+        match ($filters['scope'] ?? 'all') {
+            'purchases' => $query->where('m.direction', 'inbound')->where('m.reason', 'purchase'),
+            'exits' => $query->where('m.direction', 'outbound')->where('m.reason', '<>', 'transfer'),
+            default => null,
+        };
+
         foreach (['status', 'reason', 'supplier_id'] as $key) {
             if (! empty($filters[$key])) {
                 $query->where('m.'.$key, $filters[$key]);

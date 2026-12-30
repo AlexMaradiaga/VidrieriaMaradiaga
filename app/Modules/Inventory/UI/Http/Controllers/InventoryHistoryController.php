@@ -26,6 +26,7 @@ final class InventoryHistoryController extends Controller
 
         return Inertia::render('Inventory/History', [
             'mode' => 'entries',
+            'canFilterMovementScope' => $request->user()->hasRole('Administrador'),
             'filters' => $filters,
             'options' => $query->options(),
             'entries' => $query->entries($filters),
@@ -54,6 +55,7 @@ final class InventoryHistoryController extends Controller
 
         return Inertia::render('Inventory/History', [
             'mode' => 'detail',
+            'canFilterMovementScope' => $request->user()->hasRole('Administrador'),
             'filters' => null,
             'options' => null,
             'entries' => null,
@@ -126,6 +128,11 @@ final class InventoryHistoryController extends Controller
         $rows = $query->entries([...$filters, 'all' => true])['data'];
         $meta = $this->printScope($filters, $query);
         $meta += [
+            'Vista' => match ($filters['scope']) {
+                'purchases' => 'Compras',
+                'exits' => 'Órdenes de salida',
+                default => 'Todos los movimientos',
+            },
             'Búsqueda' => $filters['search'] ?: 'Todas',
             'Motivo' => InventoryPrintDocument::label($filters['reason'] ?: 'all'),
             'Estado' => InventoryPrintDocument::label($filters['status'] ?: 'all'),
@@ -284,6 +291,7 @@ final class InventoryHistoryController extends Controller
         }
 
         if (! $kardex) {
+            $rules['scope'] = ['nullable', Rule::in(['all', 'purchases', 'exits'])];
             $rules['search'] = ['nullable', 'string', 'max:100'];
             $rules['status'] = [
                 'nullable',
@@ -315,6 +323,7 @@ final class InventoryHistoryController extends Controller
 
         if (! $kardex) {
             $data = array_replace([
+                'scope' => 'all',
                 'search' => '',
                 'status' => '',
                 'reason' => '',
@@ -333,7 +342,19 @@ final class InventoryHistoryController extends Controller
         $data['page'] = (int) ($data['page'] ?? 1);
 
         if (! $kardex) {
+            $data['scope'] ??= 'all';
+            abort_if($data['scope'] !== 'all' && ! $request->user()->hasRole('Administrador'), 403);
             $data['search'] = trim((string) ($data['search'] ?? ''));
+
+            if ($data['scope'] === 'purchases') {
+                $data['reason'] = 'purchase';
+            } elseif ($data['scope'] === 'exits') {
+                $data['supplier_id'] = null;
+
+                if (in_array($data['reason'], ['purchase', 'initial_balance', 'transfer'], true)) {
+                    $data['reason'] = '';
+                }
+            }
         }
 
         return $data;

@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\DB;
 
 final class SqlInventoryDashboardQuery implements InventoryDashboardQueryInterface
 {
-    public function get(): array
+    public function get(bool $includeValue = true): array
     {
         $products = DB::table('inventory_products')->whereNull('deleted_at');
 
@@ -25,20 +25,6 @@ final class SqlInventoryDashboardQuery implements InventoryDashboardQueryInterfa
             ->where('p.active', true)
             ->where('p.track_stock', true)
             ->whereRaw('COALESCE(b.quantity, 0) <= p.minimum_stock');
-
-        // SQL Server mantiene la aritmética decimal. No convertir dinero a float.
-        // Se valora cada saldo a costo promedio global, incluyendo productos
-        // inactivos: desactivar un producto no elimina el material almacenado.
-        $valuation = DB::table('inventory_stock_balances as b')
-            ->join('inventory_products as p', 'p.id', '=', 'b.product_id')
-            ->whereNull('p.deleted_at')
-            ->selectRaw('
-                CAST(COALESCE(SUM(
-                    CAST(b.quantity AS DECIMAL(18, 4)) *
-                    CAST(p.average_cost AS DECIMAL(18, 4))
-                ), 0) AS VARCHAR(80)) AS inventory_value
-            ')
-            ->first();
 
         $alerts = (clone $critical)
             ->leftJoin('inventory_units as u', 'u.id', '=', 'p.base_unit_id')
@@ -60,7 +46,7 @@ final class SqlInventoryDashboardQuery implements InventoryDashboardQueryInterfa
             ->all();
 
         return [
-            'inventory_value' => (string) ($valuation->inventory_value ?? '0'),
+            ...($includeValue ? ['inventory_value' => $this->inventoryValue()] : []),
             'products_total' => (clone $products)->count(),
             'products_active' => (clone $products)->where('active', true)->count(),
             'pending_entries' => DB::table('inventory_movements')
@@ -70,5 +56,24 @@ final class SqlInventoryDashboardQuery implements InventoryDashboardQueryInterfa
             'critical_products' => (clone $critical)->count(),
             'low_stock' => $alerts,
         ];
+    }
+
+    private function inventoryValue(): string
+    {
+        // SQL Server mantiene la aritmética decimal. No convertir dinero a float.
+        // Se valora cada saldo a costo promedio global, incluyendo productos
+        // inactivos: desactivar un producto no elimina el material almacenado.
+        $valuation = DB::table('inventory_stock_balances as b')
+            ->join('inventory_products as p', 'p.id', '=', 'b.product_id')
+            ->whereNull('p.deleted_at')
+            ->selectRaw('
+                CAST(COALESCE(SUM(
+                    CAST(b.quantity AS DECIMAL(18, 4)) *
+                    CAST(p.average_cost AS DECIMAL(18, 4))
+                ), 0) AS VARCHAR(80)) AS inventory_value
+            ')
+            ->first();
+
+        return (string) ($valuation->inventory_value ?? '0');
     }
 }

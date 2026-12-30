@@ -29,7 +29,10 @@ interface Pagination<T> {
     total: number;
 }
 
+type MovementScope = 'all' | 'purchases' | 'exits';
+
 interface Filters {
+    scope?: MovementScope;
     view?: 'product' | 'supplier';
     from: string | null;
     to: string | null;
@@ -140,6 +143,7 @@ interface SupplierProduct {
 
 const props = defineProps<{
     mode: 'entries' | 'detail' | 'kardex';
+    canFilterMovementScope?: boolean;
     filters: Filters | null;
     options: Options | null;
     entries: Pagination<EntryRow> | null;
@@ -174,9 +178,39 @@ const form = reactive<Filters>({
 watch(
     () => props.filters,
     (filters) => {
-        Object.assign(form, emptyFilters(), { view: undefined }, filters ?? {});
+        Object.assign(form, emptyFilters(), { view: undefined, scope: undefined }, filters ?? {});
     },
 );
+
+const movementScope = computed(() => props.filters?.scope ?? 'all');
+const movementScopes: MovementScope[] = ['all', 'purchases', 'exits'];
+const movementReasons = ['purchase', 'initial_balance', 'sale', 'work_order', 'production', 'internal_consumption', 'waste', 'adjustment', 'transfer'];
+const availableReasons = computed(() => movementScope.value === 'exits'
+    ? movementReasons.filter((value) => !['purchase', 'initial_balance', 'transfer'].includes(value))
+    : movementReasons);
+
+function movementListUrl(scope: MovementScope, keepFilters = false): string {
+    const params = new URLSearchParams();
+    if (scope !== 'all') params.set('scope', scope);
+
+    if (keepFilters) {
+        const filters = props.filters;
+        for (const key of ['from', 'to', 'product_id', 'location_id', 'search', 'status'] as const) {
+            const value = filters?.[key];
+            if (value != null && value !== '') params.set(key, String(value));
+        }
+    }
+
+    return params.size ? `/inventory/entries?${params.toString()}` : '/inventory/entries';
+}
+
+const detailScope = computed<MovementScope>(() => {
+    const header = props.entry?.header;
+    if (!props.canFilterMovementScope || !header) return 'all';
+    if (header.direction === 'inbound' && header.reason === 'purchase') return 'purchases';
+    if (header.direction === 'outbound' && header.reason !== 'transfer') return 'exits';
+    return 'all';
+});
 
 const supplierView = computed(() => props.mode === 'kardex' && props.filters?.view === 'supplier');
 const supplierOptions = computed(() => props.options?.suppliers ?? []);
@@ -387,6 +421,24 @@ function changePage(targetPage: number): void {
             ubicación y quién lo registró.
         </p>
 
+        <nav
+            v-if="mode === 'entries' && canFilterMovementScope"
+            class="kardex-views"
+            :aria-label="t('inventory.movementScopes.label')"
+        >
+            <Link
+                v-for="scope in movementScopes"
+                :key="scope"
+                :href="movementListUrl(scope, true)"
+                :aria-current="movementScope === scope ? 'page' : undefined"
+            >
+                {{ t(`inventory.movementScopes.${scope}`) }}
+            </Link>
+        </nav>
+        <p v-if="mode === 'detail' && canFilterMovementScope">
+            <Link :href="movementListUrl(detailScope)">{{ t('inventory.movementScopes.back') }}</Link>
+        </p>
+
         <nav v-if="mode === 'kardex'" class="kardex-views" aria-label="Kardex">
             <Link href="/inventory/kardex" :aria-current="!supplierView ? 'page' : undefined">
                 {{ t('inventory.kardexSupplier.byProduct') }}
@@ -494,7 +546,7 @@ function changePage(targetPage: number): void {
                 </label>
 
                 <template v-if="mode === 'entries'">
-                    <label>
+                    <label v-if="movementScope !== 'exits'">
                         {{t('inventory.history.supplier')}}
 
                         <select v-model="form.supplier_id">
@@ -521,22 +573,14 @@ function changePage(targetPage: number): void {
                         </select>
                     </label>
 
-                    <label>
-                        {{t('inventory.history.reason')}}
+                    <label v-if="movementScope !== 'purchases'">
+                        {{ t('inventory.history.reason') }}
 
                         <select v-model="form.reason">
-                            <option value="">{{t('common.all')}}</option>
-                            <option value="purchase">{{t('inventory.history.purchase')}}</option>
-                            <option value="initial_balance">
-                                {{t('inventory.history.initialBalance')}}
+                            <option value="">{{ t('common.all') }}</option>
+                            <option v-for="value in availableReasons" :key="value" :value="value">
+                                {{ reason(value) }}
                             </option>
-                            <option value="sale">{{t('inventory.history.sale')}}</option>
-                            <option value="work_order">{{t('inventory.history.workOrder')}}</option>
-                            <option value="production">{{t('inventory.history.production')}}</option>
-                            <option value="internal_consumption">{{t('inventory.history.consumption')}}</option>
-                            <option value="waste">{{t('inventory.history.waste')}}</option>
-                            <option value="adjustment">{{t('inventory.history.adjustment')}}</option>
-                            <option value="transfer">{{t('inventory.history.transfer')}}</option>
                         </select>
                     </label>
                 </template>
@@ -563,7 +607,7 @@ function changePage(targetPage: number): void {
                     icon="pi pi-search"
                 />
 
-                <Link :href="supplierView ? '/inventory/kardex?view=supplier' : listPath">{{t('inventory.history.clear')}}</Link>
+                <Link :href="supplierView ? '/inventory/kardex?view=supplier' : mode === 'entries' ? movementListUrl(movementScope) : listPath">{{t('inventory.history.clear')}}</Link>
             </div>
         </form>
 

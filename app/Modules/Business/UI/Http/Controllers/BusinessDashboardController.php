@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Modules\Inventory\Application\Ports\InventoryDashboardQueryInterface;
 use Brick\Math\BigDecimal;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -16,7 +17,7 @@ use Inertia\Response;
 
 final class BusinessDashboardController extends Controller
 {
-    public function __invoke(InventoryDashboardQueryInterface $inventory): Response
+    public function __invoke(Request $request, InventoryDashboardQueryInterface $inventory): Response
     {
         $today = CarbonImmutable::today();
         $monthStart = $today->startOfMonth()->toDateString();
@@ -38,7 +39,7 @@ final class BusinessDashboardController extends Controller
             ->selectRaw('COALESCE(SUM(CASE WHEN e.id IS NOT NULL THEN l.debit-l.credit ELSE 0 END),0) as amount')->value('amount') : '0.00';
 
         return Inertia::render('Dashboard/Index', [
-            'inventory' => $canInventory ? $inventory->get() : null,
+            'inventory' => $canInventory ? $inventory->get(! $request->user()->hasRole('Bodega')) : null,
             'summary' => [
                 'sales_month' => $salesMonth, 'receivables' => $receivables,
                 'purchases_month' => $purchasesMonth, 'payables' => (string) BigDecimal::of($purchasePayable)->plus($expensePayable)->toScale(2),
